@@ -169,11 +169,17 @@ window.__appBooted = true;
       window.__closeBatchMeterPanel = closeBatchMeterPanel;
 
       function collapseFloatingControls() {
-        closeMapSearchPanel();
-        closeLayerMenu();
-        closeAddressPanel();
-        closeBatchMeterPanel();
-        collapsePanelControl();
+        if (window.__closeFloatingPanels) {
+          window.__closeFloatingPanels();
+        } else {
+          closeMapSearchPanel();
+          closeLayerMenu();
+          window.__closeSyncPanel && window.__closeSyncPanel();
+          window.__closeCadastrePanel && window.__closeCadastrePanel();
+          closeAddressPanel();
+          closeBatchMeterPanel();
+          collapsePanelControl();
+        }
       }
       mapSearchToggle.addEventListener("click", () => {
         disableRouteLayerForTools();
@@ -2255,7 +2261,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.9-tn";
+          verLink.textContent = "系統版本：v2.8.10-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -5185,7 +5191,12 @@ window.__appBooted = true;
         } catch (e) {
           console.warn("Worker 產生 ZIP 失敗，改用主線程：", e);
           const zip = new JSZip();
-          for (const f of archiveFiles) zip.file(f.path, f.data);
+          for (const f of archiveFiles) {
+            const isCompressed = /\.(jpe?g|png|webp|gif|mp4|webm|zip)$/i.test(f.path);
+            zip.file(f.path, f.data, isCompressed
+              ? { compression: "STORE" }
+              : { compression: "DEFLATE", compressionOptions: { level: 6 } });
+          }
           blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
         }
         return {
@@ -6186,6 +6197,7 @@ window.__appBooted = true;
             const downloadResp = await driveFetch("https://www.googleapis.com/drive/v3/files/" + pickedId + "?alt=media");
             let downloaded = null;
             let restoredPhotosCount = 0;
+            let pendingPhotoEntries = [];
 
             if (file && file.name && file.name.toLowerCase().endsWith(".zip")) {
               try {
@@ -6196,9 +6208,8 @@ window.__appBooted = true;
                 if (recordsFile) {
                   downloaded = JSON.parse(await recordsFile.async("string"));
                 }
-                // 還原 photos/
-                if (window.BatchPhotoDB) {
-                  const photoEntries = [];
+                // 先解析 photos/，待使用者確認合併或覆蓋後再寫入資料庫
+                if (type === "batch" && window.BatchPhotoDB) {
                   const photoFiles = zip.file(/^photos\//);
                   for (const pf of photoFiles) {
                     if (pf.dir) continue;
@@ -6210,13 +6221,13 @@ window.__appBooted = true;
                       try { meta = JSON.parse(await metaFile.async("string")); } catch {}
                     }
                     const parts = pId.split("_");
-                    const type = parts.pop();
+                    const pType = parts.pop();
                     const uid = parts.join("_");
-                    photoEntries.push({
+                    pendingPhotoEntries.push({
                       id: pId,
                       uid,
                       custNo: meta.custNo || "",
-                      type: type || "meter",
+                      type: pType || "meter",
                       blob: pBlob,
                       width: 1600,
                       height: 1200,
@@ -6225,9 +6236,6 @@ window.__appBooted = true;
                       timeStr: meta.timeStr || "",
                       meta
                     });
-                  }
-                  if (photoEntries.length > 0) {
-                    restoredPhotosCount = await window.BatchPhotoDB.importPhotoEntries(photoEntries);
                   }
                 }
               } catch (zipErr) {
@@ -6310,13 +6318,20 @@ window.__appBooted = true;
               bookmarkAdded = downloaded.length;
             }
 
-            // 寫入 localStorage 專屬鍵值
-            localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(mergedBookmarks));
-            if (cfg.lsKey && cfg.lsKey !== "tp_batch_meter_bookmarks_v1") {
+            // 僅寫入對應模組專屬 localStorage 鍵值，避免污染其他模組資料
+            if (cfg.lsKey) {
               localStorage.setItem(cfg.lsKey, JSON.stringify(mergedBookmarks));
             }
             if (cfg.dbType && window.__bookmarkDB) {
               try { await window.__bookmarkDB.saveBookmarks(cfg.dbType, mergedBookmarks); } catch {}
+            }
+            if (type === "batch" && window.BatchPhotoDB) {
+              if (bookmarkMode === "replace" && typeof window.BatchPhotoDB.clearAllPhotos === "function") {
+                try { await window.BatchPhotoDB.clearAllPhotos(); } catch {}
+              }
+              if (pendingPhotoEntries.length > 0) {
+                restoredPhotosCount = await window.BatchPhotoDB.importPhotoEntries(pendingPhotoEntries);
+              }
             }
 
             if (type === "batch") {
