@@ -729,6 +729,39 @@
     if (!map.getPane(paneName)) { map.createPane(paneName); map.getPane(paneName).style.zIndex = "450"; map.getPane(paneName).style.pointerEvents = "auto"; }
     cadastreBookmarks.forEach(b => {
       if (b.visible === false) return;
+      if (Array.isArray(b.imageLayers) && b.imageLayers.length) {
+        try {
+          const group = L.featureGroup();
+          b.imageLayers.forEach(lyr => {
+            if (!Array.isArray(lyr?.extent) || lyr.extent.length !== 4 || !lyr.image) return;
+            const [west, south, east, north] = lyr.extent.map(Number);
+            if (![west, south, east, north].every(Number.isFinite)) return;
+            const bounds = [[south, west], [north, east]];
+            const source = String(lyr.image).startsWith("data:") ? lyr.image : `data:${lyr.mimeType || "image/png"};base64,${lyr.image}`;
+            L.imageOverlay(source, bounds, { pane: paneName, opacity: 0.85, interactive: false }).addTo(group);
+            const center = { lat: (south + north) / 2, lng: (west + east) / 2 };
+            const navUrl = googleNavigationUrl(center);
+            const navBtn = navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener" style="margin-right:6px;">🗺️ 導航</a>` : "";
+            const cityTown = [b.cityName || b.city || "", b.town || ""].filter(Boolean).join(" ");
+            const areaHtml = b.area ? `<br><span>面積：${escapeHtml(Number(b.area).toLocaleString("zh-TW"))} ㎡</span>` : "";
+            const rect = L.rectangle(bounds, {
+              pane: paneName,
+              color: "#b45309",
+              fillColor: "#fbbf24",
+              fillOpacity: 0.12,
+              weight: 2,
+              interactive: true,
+            });
+            rect.bindPopup(`<div class="v2-cadastre-popup"><strong>${escapeHtml(b.sectionName || "")} ${escapeHtml(formatParcel(b.number))}</strong><br>${escapeHtml(cityTown)} · ${escapeHtml(b.section || "")}${areaHtml}<div class="v2-cadastre-popup-actions" style="margin-top:8px;">${navBtn}<button type="button" data-cadastre-bookmark-hide="${escapeHtml(b.id)}" style="background:#f8fafc;color:#64748b;border:1px solid #cbd5e1;border-radius:5px;min-height:28px;padding:4px 8px;font-weight:800;cursor:pointer;">🙈 隱藏</button></div></div>`);
+            rect.addTo(group);
+          });
+          if (group.getLayers().length) {
+            group.addTo(map);
+            cadastreBookmarkLayers.set(b.id, group);
+          }
+        } catch {}
+        return;
+      }
       if (!b.geojson) return;
       try {
         const feature = b.geojson.features?.[0];
@@ -814,7 +847,11 @@
       try {
         map.flyToBounds(layer.getBounds(), { padding: [32, 32], maxZoom: 19, duration: 0.5 });
         // 重抓圖層再開 popup：中間若發生重渲染，舊引用已失效
-        setTimeout(() => cadastreBookmarkLayers.get(id)?.getLayers()[0]?.openPopup(), 600);
+        setTimeout(() => {
+          const layers = cadastreBookmarkLayers.get(id)?.getLayers?.() || [];
+          const target = layers.find(l => l.getPopup && l.getPopup()) || layers[0];
+          target?.openPopup?.();
+        }, 600);
       } catch {}
       // 手機上飛過去後把面板收起來，才看得到地圖
       if (window.matchMedia("(max-width: 768px)").matches) setPanelOpen(false);
@@ -823,13 +860,19 @@
       const item = e.target.closest(".v2-bookmark-item");
       if (!item) return;
       const layer = cadastreBookmarkLayers.get(item.dataset.id);
-      if (layer) layer.setStyle({ fillOpacity: 0.45, weight: 4 });
+      if (layer) {
+        if (typeof layer.setStyle === "function") layer.setStyle({ fillOpacity: 0.45, weight: 4 });
+        else layer.eachLayer?.(l => typeof l.setStyle === "function" && l.setStyle({ fillOpacity: 0.45, weight: 4 }));
+      }
     }, true);
     cadastreListEl?.addEventListener("mouseleave", (e) => {
       const item = e.target.closest(".v2-bookmark-item");
       if (!item) return;
       const layer = cadastreBookmarkLayers.get(item.dataset.id);
-      if (layer) layer.setStyle({ fillOpacity: 0.28, weight: 3 });
+      if (layer) {
+        if (typeof layer.setStyle === "function") layer.setStyle({ fillOpacity: 0.28, weight: 3 });
+        else layer.eachLayer?.(l => typeof l.setStyle === "function" && l.setStyle({ fillOpacity: 0.28, weight: 3 }));
+      }
     }, true);
     document.getElementById("v2CadastreBookmarksToggle")?.addEventListener("click", () => {
       const allVisible = cadastreBookmarks.every(b => b.visible !== false);
