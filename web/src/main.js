@@ -2255,7 +2255,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.8-tn";
+          verLink.textContent = "系統版本：v2.8.9-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -6055,7 +6055,7 @@ window.__appBooted = true;
                   const pFolder = zip.folder("photos");
                   validPhotos.forEach(p => {
                     pFolder.file(p.id + ".jpg", p.blob);
-                    zip.file("meta_" + p.id + ".json", JSON.stringify(p.meta || {}));
+                    zip.file("meta_" + p.id + ".json", JSON.stringify({ ...(p.meta || {}), createdAt: p.createdAt || p.meta?.createdAt || Date.now(), timeStr: p.timeStr || p.meta?.timeStr || "" }));
                   });
                   blob = await zip.generateAsync({ type: "blob" });
                   fileName = `${cfg.prefix}${timeStr}_${bookmarks.length}只_${photoCount}照.zip`;
@@ -6216,12 +6216,12 @@ window.__appBooted = true;
                       id: pId,
                       uid,
                       custNo: meta.custNo || "",
-                      type: (type === "meter" || type === "scene") ? type : "meter",
+                      type: type || "meter",
                       blob: pBlob,
                       width: 1600,
                       height: 1200,
                       size: pBlob.size,
-                      createdAt: Date.now(),
+                      createdAt: Number(meta.createdAt) || Date.now(),
                       timeStr: meta.timeStr || "",
                       meta
                     });
