@@ -2547,7 +2547,7 @@
       controls.toggleHideDoneBtn.classList.toggle("is-active", isHiding);
     }
     if (controls.toggleDoneText) {
-      controls.toggleDoneText.textContent = isHiding ? "隱已跑" : "全顯示";
+      controls.toggleDoneText.textContent = isHiding ? "隱藏已跑" : "顯示全部";
     }
     if (controls.toggleDoneIcon) {
       controls.toggleDoneIcon.textContent = isHiding ? "👁️" : "👁️‍🗨️";
