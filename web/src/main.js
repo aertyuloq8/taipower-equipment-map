@@ -854,6 +854,7 @@ window.__appBooted = true;
         persistenceEl.classList.remove("is-protected");
         persistenceEl.textContent = "資料保護：檢查中";
         renderBackupSummary();
+        renderBatchDriveBackupSummary();
         try {
           const storage = navigator.storage;
           const [photos, estimate, persisted, offline] = await Promise.all([
@@ -2261,7 +2262,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.13-tn";
+          verLink.textContent = "系統版本：v2.8.14-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -6142,6 +6143,62 @@ window.__appBooted = true;
         return list.filter(f => f.name && f.name.includes(type));
       }
 
+      const BOOKMARK_DRIVE_SUMMARY_KEY = "tp_batch_drive_backup_summary_v1";
+      const _bookmarkDriveProgressTimers = { batch: null, cadastre: null, address: null };
+      function getBookmarkDriveProgressEls(type) {
+        const prefix = type === "cadastre" ? "cadastreDriveProgress"
+          : (type === "address" ? "addressDriveProgress" : "batchDriveProgress");
+        return {
+          box: document.getElementById(prefix),
+          fill: document.getElementById(prefix + "Fill"),
+          text: document.getElementById(prefix + "Text"),
+        };
+      }
+      function bookmarkDriveProgressUpdate(type, percent, text) {
+        const { box, fill, text: textEl } = getBookmarkDriveProgressEls(type);
+        if (!box) return;
+        box.hidden = false;
+        if (fill) fill.style.width = Math.max(0, Math.min(100, Number(percent) || 0)) + "%";
+        if (textEl) textEl.textContent = text || "";
+        clearTimeout(_bookmarkDriveProgressTimers[type]);
+        _bookmarkDriveProgressTimers[type] = setTimeout(() => bookmarkDriveProgressHide(type), 45000);
+      }
+      function bookmarkDriveProgressHide(type) {
+        clearTimeout(_bookmarkDriveProgressTimers[type]);
+        const { box, fill, text: textEl } = getBookmarkDriveProgressEls(type);
+        if (!box) return;
+        box.hidden = true;
+        if (fill) fill.style.width = "0%";
+        if (textEl) textEl.textContent = "";
+      }
+      window.__bookmarkDriveProgress = {
+        update: bookmarkDriveProgressUpdate,
+        hide: bookmarkDriveProgressHide,
+      };
+      function readBatchDriveBackupSummary() {
+        try { return JSON.parse(localStorage.getItem(BOOKMARK_DRIVE_SUMMARY_KEY) || "null"); }
+        catch { return null; }
+      }
+      function renderBatchDriveBackupSummary(summary = readBatchDriveBackupSummary()) {
+        const el = document.getElementById("batchDriveBackupSummary");
+        if (!el) return;
+        if (!summary?.uploadedAt) {
+          el.textContent = "最近批次雲端備份：尚未記錄";
+          return;
+        }
+        const photoPart = Number(summary.photos) > 0 ? `、${summary.photos} 張照片` : "";
+        const sizePart = Number(summary.bytes) > 0 ? `（${formatStorageBytes(summary.bytes)}）` : "";
+        el.textContent = `最近批次雲端備份：${formatDateTime(summary.uploadedAt)}｜${summary.records || 0} 筆${photoPart}${sizePart}`;
+      }
+      function saveBatchDriveBackupSummary(summary) {
+        try {
+          localStorage.setItem(BOOKMARK_DRIVE_SUMMARY_KEY, JSON.stringify(summary));
+          renderBatchDriveBackupSummary(summary);
+        } catch (err) {
+          console.warn("批次雲端備份摘要儲存失敗：", err);
+        }
+      }
+
       const bookmarkDrive = {
         async upload(type) {
           const cfg = getBookmarkModuleConfig(type);
@@ -6200,8 +6257,9 @@ window.__appBooted = true;
           }
 
           try {
+            bookmarkDriveProgressUpdate(type, 5, "登入 Google 雲端中…");
             await getDriveAccessToken();
-            if (button) button.textContent = "☁️ 上傳中…";
+            if (button) button.textContent = "☁️ 打包準備中…";
 
             const now = new Date();
             const pad = (n) => String(n).padStart(2, "0");
@@ -6220,26 +6278,42 @@ window.__appBooted = true;
                 const validPhotos = (photos || []).filter(p => validUids.has(p.uid));
                 if (validPhotos && validPhotos.length > 0) {
                   photoCount = validPhotos.length;
+                  bookmarkDriveProgressUpdate("batch", 10, `正在壓縮打包 ${photoCount} 張照片…`);
                   await ensureJSZip();
                   const zip = new JSZip();
                   zip.file("records.json", JSON.stringify(bookmarks, null, 2), { compression: "DEFLATE", compressionOptions: { level: 6 } });
                   const pFolder = zip.folder("photos");
-                  validPhotos.forEach(p => {
+                  validPhotos.forEach((p, idx) => {
                     pFolder.file(p.id + ".jpg", p.blob, { compression: "STORE" });
+                    const rawOrder = p.sortOrder ?? p.meta?.sortOrder;
+                    const metaPayload = {
+                      ...(p.meta || {}),
+                      width: Number(p.width) || 0,
+                      height: Number(p.height) || 0,
+                      watermarked: (p.watermarked === false || p.meta?.watermarked === false) ? false : true,
+                      createdAt: p.createdAt || p.meta?.createdAt || Date.now(),
+                      timeStr: p.timeStr || p.meta?.timeStr || "",
+                      soloPage: Boolean(p.soloPage || p.meta?.soloPage),
+                    };
+                    if (rawOrder !== undefined && rawOrder !== null && rawOrder !== "" && Number.isFinite(Number(rawOrder))) {
+                      metaPayload.sortOrder = Number(rawOrder);
+                    }
                     zip.file(
                       "meta_" + p.id + ".json",
-                      JSON.stringify({
-                        ...(p.meta || {}),
-                        width: Number(p.width) || 0,
-                        height: Number(p.height) || 0,
-                        watermarked: (p.watermarked === false || p.meta?.watermarked === false) ? false : true,
-                        createdAt: p.createdAt || p.meta?.createdAt || Date.now(),
-                        timeStr: p.timeStr || p.meta?.timeStr || ""
-                      }),
+                      JSON.stringify(metaPayload),
                       { compression: "DEFLATE", compressionOptions: { level: 6 } }
                     );
+                    if (idx % 5 === 0 || idx === validPhotos.length - 1) {
+                      bookmarkDriveProgressUpdate("batch", 10 + Math.round(((idx + 1) / validPhotos.length) * 20), `整理照片 ${idx + 1} / ${validPhotos.length}…`);
+                    }
                   });
-                  blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
+                  blob = await zip.generateAsync(
+                    { type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } },
+                    (meta) => {
+                      const pct = Math.round(meta?.percent || 0);
+                      bookmarkDriveProgressUpdate("batch", 30 + Math.round(pct * 0.2), `壓縮備份檔 ${pct}%…`);
+                    }
+                  );
                   fileName = `${cfg.prefix}${timeStr}_${bookmarks.length}只_${photoCount}照.zip`;
                   mimeType = "application/zip";
                 }
@@ -6252,11 +6326,30 @@ window.__appBooted = true;
               blob = new Blob([JSON.stringify(bookmarks, null, 2)], { type: "application/json" });
             }
 
+            const totalSizeLabel = formatStorageBytes(blob.size);
+            if (button) button.textContent = `☁️ 上傳中 (${totalSizeLabel})`;
+            bookmarkDriveProgressUpdate(type, 50, `開始上傳至雲端（${totalSizeLabel}）…`);
+
             const description = type === "batch"
               ? `${cfg.label} ${bookmarks.length} 筆 (已跑 ${doneCount} 筆，存證照片 ${photoCount} 張) · 上傳於 ${now.toLocaleString("zh-TW")}`
               : `${cfg.label} ${bookmarks.length} 筆 · 上傳於 ${now.toLocaleString("zh-TW")}`;
 
-            await uploadZipToDrive(blob, fileName, null, mimeType, description);
+            await uploadZipToDrive(blob, fileName, (pct) => {
+              const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)));
+              bookmarkDriveProgressUpdate(type, 50 + Math.round(clamped * 0.48), `上傳雲端 ${clamped}%（${totalSizeLabel}）…`);
+              if (button) button.textContent = `☁️ 上傳 ${clamped}%`;
+            }, mimeType, description);
+
+            bookmarkDriveProgressUpdate(type, 100, "上傳完成");
+            if (type === "batch") {
+              saveBatchDriveBackupSummary({
+                uploadedAt: now.toISOString(),
+                records: bookmarks.length,
+                photos: photoCount,
+                bytes: blob.size,
+                fileName,
+              });
+            }
 
             GlobalModal.alert(`已成功上傳「${cfg.label}」（共 <strong>${bookmarks.length}</strong> 筆）至個人 Google 雲端硬碟：<br><br><strong>${escapeHtml(fileName)}</strong>`);
           } catch (e) {
@@ -6266,6 +6359,7 @@ window.__appBooted = true;
             }
           } finally {
             clearDriveAccessToken();
+            bookmarkDriveProgressHide(type);
             if (button) { button.disabled = false; button.textContent = originalText; }
           }
         },
@@ -6279,6 +6373,7 @@ window.__appBooted = true;
           window.__v2DriveResume = { type: "bookmark_restore", subType: type };
 
           try {
+            bookmarkDriveProgressUpdate(type, 8, "讀取雲端備份清單…");
             await getDriveAccessToken();
 
             // 查詢雲端 .json 與 .zip 備份檔 (支援相片完整封裝檔)
@@ -6363,25 +6458,30 @@ window.__appBooted = true;
 
             if (button) button.textContent = "⬇️ 下載中…";
             const file = files.find(f => f.id === pickedId);
-            const downloadResp = await driveFetch("https://www.googleapis.com/drive/v3/files/" + pickedId + "?alt=media");
+            bookmarkDriveProgressUpdate(type, 15, "開始下載雲端備份…");
+            const downloadBlob = await downloadDriveFile(pickedId, (pct) => {
+              const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)));
+              bookmarkDriveProgressUpdate(type, 15 + Math.round(clamped * 0.45), `下載雲端備份 ${clamped}%…`);
+              if (button) button.textContent = `⬇️ 下載 ${clamped}%`;
+            });
             let downloaded = null;
             let restoredPhotosCount = 0;
             let pendingPhotoEntries = [];
 
             if (file && file.name && file.name.toLowerCase().endsWith(".zip")) {
               try {
+                bookmarkDriveProgressUpdate(type, 62, "正在解壓備份檔…");
                 await ensureJSZip();
-                const zipBlob = await downloadResp.blob();
-                const zip = await JSZip.loadAsync(zipBlob);
+                const zip = await JSZip.loadAsync(downloadBlob);
                 const recordsFile = zip.file("records.json") || zip.file("batch.json") || zip.file("meters.json");
                 if (recordsFile) {
                   downloaded = JSON.parse(await recordsFile.async("string"));
                 }
                 // 先解析 photos/，待使用者確認合併或覆蓋後再寫入資料庫
                 if (type === "batch" && window.BatchPhotoDB) {
-                  const photoFiles = zip.file(/^photos\//);
-                  for (const pf of photoFiles) {
-                    if (pf.dir) continue;
+                  const photoFiles = zip.file(/^photos\//).filter(pf => !pf.dir);
+                  for (let idx = 0; idx < photoFiles.length; idx++) {
+                    const pf = photoFiles[idx];
                     const pBlob = await pf.async("blob");
                     const pId = pf.name.replace(/^photos\//, "").replace(/\.jpg$/i, "");
                     let meta = {};
@@ -6392,7 +6492,7 @@ window.__appBooted = true;
                     const parts = pId.split("_");
                     const pType = parts.pop();
                     const uid = parts.join("_");
-                    pendingPhotoEntries.push({
+                    const entry = {
                       id: pId,
                       uid,
                       custNo: meta.custNo || "",
@@ -6404,8 +6504,16 @@ window.__appBooted = true;
                       createdAt: Number(meta.createdAt) || Date.now(),
                       timeStr: meta.timeStr || "",
                       watermarked: meta.watermarked === false ? false : true,
+                      soloPage: Boolean(meta.soloPage),
                       meta
-                    });
+                    };
+                    if (meta.sortOrder !== undefined && meta.sortOrder !== null && meta.sortOrder !== "" && Number.isFinite(Number(meta.sortOrder))) {
+                      entry.sortOrder = Number(meta.sortOrder);
+                    }
+                    pendingPhotoEntries.push(entry);
+                    if (idx % 5 === 0 || idx === photoFiles.length - 1) {
+                      bookmarkDriveProgressUpdate("batch", 62 + Math.round(((idx + 1) / Math.max(1, photoFiles.length)) * 28), `解壓相片 ${idx + 1} / ${photoFiles.length}…`);
+                    }
                   }
                 }
               } catch (zipErr) {
@@ -6414,7 +6522,7 @@ window.__appBooted = true;
                 return;
               }
             } else {
-              const text = await downloadResp.text();
+              const text = await downloadBlob.text();
               try { downloaded = JSON.parse(text); } catch {
                 GlobalModal.alert("備份檔案格式錯誤，無法解析。");
                 return;
@@ -6499,6 +6607,7 @@ window.__appBooted = true;
               try { await window.__bookmarkDB.saveBookmarks(cfg.dbType, mergedBookmarks); } catch {}
             }
             if (type === "batch" && window.BatchPhotoDB) {
+              bookmarkDriveProgressUpdate("batch", 94, `寫入 ${pendingPhotoEntries.length} 張相片至本機…`);
               if (bookmarkMode === "replace" && typeof window.BatchPhotoDB.clearAllPhotos === "function") {
                 try { await window.BatchPhotoDB.clearAllPhotos(); } catch {}
               }
@@ -6506,6 +6615,7 @@ window.__appBooted = true;
                 restoredPhotosCount = await window.BatchPhotoDB.importPhotoEntries(pendingPhotoEntries);
               }
             }
+            bookmarkDriveProgressUpdate(type, 100, "還原完成");
 
             if (type === "batch") {
               window.dispatchEvent(new CustomEvent("batchMetersRestored", {
@@ -6528,6 +6638,7 @@ window.__appBooted = true;
             }
           } finally {
             clearDriveAccessToken();
+            bookmarkDriveProgressHide(type);
             if (button) { button.disabled = false; button.textContent = originalText; }
           }
         },
@@ -6541,6 +6652,7 @@ window.__appBooted = true;
           window.__v2DriveResume = { type: "bookmark_delete", subType: type };
 
           try {
+            bookmarkDriveProgressUpdate(type, 8, "讀取雲端備份清單…");
             await getDriveAccessToken();
 
             const query = encodeURIComponent("((name contains '.json') or (name contains '.zip')) and trashed = false");
@@ -6634,6 +6746,7 @@ window.__appBooted = true;
             }
           } finally {
             clearDriveAccessToken();
+            bookmarkDriveProgressHide(type);
             if (button) { button.disabled = false; button.textContent = originalText; }
           }
         },
@@ -6749,6 +6862,7 @@ window.__appBooted = true;
           }
 
           try {
+            bookmarkDriveProgressUpdate(type, 8, "讀取雲端備份清單…");
             await getDriveAccessToken();
             if (button) button.textContent = "☁️ 建立分享中…";
 
@@ -6791,6 +6905,7 @@ window.__appBooted = true;
             }
           } finally {
             clearDriveAccessToken();
+            bookmarkDriveProgressHide(type);
             if (button) { button.disabled = false; button.textContent = originalText; }
           }
         }

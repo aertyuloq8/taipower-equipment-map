@@ -97,6 +97,117 @@
     return "unknown";
   }
 
+  function formatDateTimeLocal(dateObj) {
+    const d = dateObj instanceof Date ? dateObj : new Date(dateObj);
+    if (Number.isNaN(d.getTime())) return formatNowTime();
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function parseExifDateString(str) {
+    const m = String(str || "").trim().match(/^(\d{4}):(\d{2}):(\d{2})\s+(\d{2}):(\d{2}):(\d{2})/);
+    if (!m) return null;
+    const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+    const hour = Number(m[4]), min = Number(m[5]), sec = Number(m[6]);
+    if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const d = new Date(year, month - 1, day, hour, min, sec);
+    if (Number.isNaN(d.getTime())) return null;
+    return { createdAt: d.getTime(), timeStr: formatDateTimeLocal(d), source: "exif" };
+  }
+
+  // 純原生 JPEG EXIF 原拍攝時間讀取（相簿補傳舊照可自動歸類到實際拍照日；讀不到時安全退回）
+  async function extractPhotoCaptureDate(fileOrBlob) {
+    try {
+      if (!fileOrBlob || typeof fileOrBlob.slice !== "function") return null;
+      const headSize = Math.min(fileOrBlob.size || 0, 131072);
+      if (headSize >= 16) {
+        const buf = await fileOrBlob.slice(0, headSize).arrayBuffer();
+        const view = new DataView(buf);
+        if (view.getUint16(0, false) === 0xFFD8) {
+          let offset = 2;
+          while (offset + 4 <= view.byteLength) {
+            const marker = view.getUint16(offset, false);
+            offset += 2;
+            if (marker === 0xFFE1) {
+              if (offset + 8 > view.byteLength) break;
+              const segLen = view.getUint16(offset, false);
+              if (
+                offset + 8 <= view.byteLength &&
+                view.getUint32(offset + 2, false) === 0x45786966 &&
+                view.getUint16(offset + 6, false) === 0x0000
+              ) {
+                const tiffStart = offset + 8;
+                const segEnd = Math.min(view.byteLength, offset + segLen);
+                if (tiffStart + 8 <= segEnd) {
+                  const endianMark = view.getUint16(tiffStart, false);
+                  const le = endianMark === 0x4949;
+                  if (le || endianMark === 0x4D4D) {
+                    const readAscii = (valOffset, count) => {
+                      const start = tiffStart + valOffset;
+                      if (count <= 0 || start < tiffStart || start + count > segEnd) return "";
+                      let out = "";
+                      for (let i = 0; i < count; i++) {
+                        const ch = view.getUint8(start + i);
+                        if (ch === 0) break;
+                        out += String.fromCharCode(ch);
+                      }
+                      return out;
+                    };
+                    const readIfdTags = (ifdRelOffset) => {
+                      const pos = tiffStart + ifdRelOffset;
+                      if (pos < tiffStart || pos + 2 > segEnd) return null;
+                      const count = view.getUint16(pos, le);
+                      const tags = {};
+                      for (let i = 0; i < count; i++) {
+                        const entry = pos + 2 + i * 12;
+                        if (entry + 12 > segEnd) break;
+                        const tag = view.getUint16(entry, le);
+                        const fieldType = view.getUint16(entry + 2, le);
+                        const numValues = view.getUint32(entry + 4, le);
+                        if (tag === 0x8769) {
+                          tags.exifIfdOffset = view.getUint32(entry + 8, le);
+                        } else if ((tag === 0x9003 || tag === 0x9004 || tag === 0x0132) && fieldType === 2 && numValues >= 19) {
+                          const valRel = view.getUint32(entry + 8, le);
+                          tags[tag] = readAscii(valRel, Math.min(numValues, 32));
+                        }
+                      }
+                      return tags;
+                    };
+                    const ifd0Rel = view.getUint32(tiffStart + 4, le);
+                    const ifd0 = readIfdTags(ifd0Rel);
+                    if (ifd0) {
+                      let exifTags = null;
+                      if (Number.isFinite(ifd0.exifIfdOffset)) {
+                        exifTags = readIfdTags(ifd0.exifIfdOffset);
+                      }
+                      const rawStr = exifTags?.[0x9003] || exifTags?.[0x9004] || ifd0[0x0132] || "";
+                      const parsed = parseExifDateString(rawStr);
+                      if (parsed) return parsed;
+                    }
+                  }
+                }
+              }
+              break;
+            } else if ((marker & 0xFF00) !== 0xFF00) {
+              break;
+            } else {
+              if (offset + 2 > view.byteLength) break;
+              const segLen = view.getUint16(offset, false);
+              if (segLen < 2) break;
+              offset += segLen;
+            }
+          }
+        }
+      }
+      const lm = Number(fileOrBlob.lastModified);
+      const nowMs = Date.now();
+      if (Number.isFinite(lm) && lm > nowMs - 5 * 365 * 86400 * 1000 && lm <= nowMs + 5 * 60 * 1000) {
+        return { createdAt: lm, timeStr: formatDateTimeLocal(new Date(lm)), source: "lastModified" };
+      }
+    } catch {}
+    return null;
+  }
+
   // 載入圖片轉為 HTMLImageElement
   function loadImage(fileOrBlob) {
     return new Promise((resolve, reject) => {
@@ -361,8 +472,20 @@
     };
   }
 
+  function resolvePhotoOrderValue(photo) {
+    const v = photo?.sortOrder ?? photo?.meta?.sortOrder;
+    if (v === undefined || v === null || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+
   function sortBatchPhotos(list) {
     return [...(list || [])].sort((a, b) => {
+      const oa = resolvePhotoOrderValue(a);
+      const ob = resolvePhotoOrderValue(b);
+      if (oa !== null && ob !== null && oa !== ob) return oa - ob;
+      if (oa !== null && ob === null) return -1;
+      if (oa === null && ob !== null) return 1;
       const ta = Number(a?.createdAt || a?.meta?.createdAt || 0);
       const tb = Number(b?.createdAt || b?.meta?.createdAt || 0);
       if (ta !== tb) return ta - tb;
@@ -389,6 +512,7 @@
     renderPhotoVariant: renderBatchPhotoVariant,
     getPhotoDateKey: getBatchPhotoDateKey,
     getTodayDateKey: getTodayLocalDateKey,
+    extractPhotoCaptureDate: extractPhotoCaptureDate,
 
     // 儲存照片 (相容舊版 "meter"/"scene" 並支援多張拍照自動編號；預設乾淨留底、輸出動態合成浮水印)
     async savePhoto(uid, custNo, type, fileOrBlob, meta = {}) {
@@ -399,9 +523,13 @@
         ? rawType
         : ("p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
       const createdAt = Number(meta.createdAt) || Date.now();
+      const rawOrder = meta.sortOrder;
+      const hasOrder = rawOrder !== undefined && rawOrder !== null && rawOrder !== "" && Number.isFinite(Number(rawOrder));
+      const soloPage = Boolean(meta.soloPage);
 
       const { skipAutoRefresh, ...cleanMeta } = meta || {};
-      const mergedMeta = { ...cleanMeta, uid, custNo, type: slotKey, createdAt, watermarked: false };
+      const mergedMeta = { ...cleanMeta, uid, custNo, type: slotKey, createdAt, watermarked: false, soloPage };
+      if (hasOrder) mergedMeta.sortOrder = Number(rawOrder);
       const processed = await compressCleanPhoto(fileOrBlob, mergedMeta);
       mergedMeta.timeStr = processed.timeStr;
 
@@ -417,8 +545,10 @@
         createdAt,
         timeStr: processed.timeStr,
         watermarked: false,
+        soloPage,
         meta: mergedMeta
       };
+      if (hasOrder) record.sortOrder = Number(rawOrder);
 
       const db = await getDb();
       return new Promise((resolve, reject) => {
@@ -577,6 +707,102 @@
         tx.oncomplete = () => resolve(count);
         tx.onerror = () => reject(tx.error);
       });
+    },
+
+    // 更新單張照片之排版／順序屬性（不更動原圖 blob 與拍攝時間）
+    async updatePhotoMeta(uid, photoId, patch = {}) {
+      if (!photoId) return null;
+      const db = await getDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        const store = tx.objectStore(STORE_NAME);
+        const getReq = store.get(photoId);
+        let updated = null;
+        getReq.onsuccess = () => {
+          const rec = getReq.result;
+          if (!rec) return;
+          const nextMeta = { ...(rec.meta || {}) };
+          if (Object.prototype.hasOwnProperty.call(patch, "soloPage")) {
+            rec.soloPage = Boolean(patch.soloPage);
+            nextMeta.soloPage = rec.soloPage;
+          }
+          if (Object.prototype.hasOwnProperty.call(patch, "sortOrder")) {
+            if (patch.sortOrder === null || patch.sortOrder === undefined) {
+              delete rec.sortOrder;
+              delete nextMeta.sortOrder;
+            } else {
+              rec.sortOrder = Number(patch.sortOrder);
+              nextMeta.sortOrder = rec.sortOrder;
+            }
+          }
+          rec.meta = nextMeta;
+          updated = rec;
+          store.put(rec);
+        };
+        tx.oncomplete = async () => {
+          const targetUid = uid || (updated ? resolveBatchPhotoUid(updated) : "");
+          if (targetUid) {
+            try {
+              if (typeof window.__refreshBatchPhotoSlots === "function") {
+                await window.__refreshBatchPhotoSlots(targetUid);
+              }
+            } catch {}
+          }
+          resolve(updated);
+        };
+        tx.onerror = () => reject(tx.error);
+      });
+    },
+
+    // 依指定 ID 陣列寫入確定性自訂排序 (sortOrder = 0, 1, 2...)
+    async reorderPhotos(uid, orderedIds = []) {
+      if (!uid || !Array.isArray(orderedIds) || !orderedIds.length) return [];
+      const currentList = await this.getPhotoListForUid(uid);
+      const byId = new Map(currentList.map(p => [p.id, p]));
+      const finalList = [];
+      orderedIds.forEach(id => {
+        if (byId.has(id)) {
+          finalList.push(byId.get(id));
+          byId.delete(id);
+        }
+      });
+      byId.forEach(p => finalList.push(p));
+
+      const db = await getDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        const store = tx.objectStore(STORE_NAME);
+        finalList.forEach((rec, idx) => {
+          rec.sortOrder = idx;
+          rec.meta = { ...(rec.meta || {}), sortOrder: idx };
+          store.put(rec);
+        });
+        tx.oncomplete = async () => {
+          try {
+            if (typeof window.__refreshBatchPhotoSlots === "function") {
+              await window.__refreshBatchPhotoSlots(uid);
+            }
+          } catch {}
+          resolve(finalList);
+        };
+        tx.onerror = () => reject(tx.error);
+      });
+    },
+
+    // 統計指定清單（或全部）照片張數與位元組用量
+    async getStorageStats(validUids = null) {
+      const all = await this.getAllPhotos();
+      const uidSet = validUids instanceof Set ? validUids : (Array.isArray(validUids) ? new Set(validUids) : null);
+      let count = 0;
+      let bytes = 0;
+      (all || []).forEach(p => {
+        if (!p || !p.blob) return;
+        const pUid = resolveBatchPhotoUid(p);
+        if (uidSet && !uidSet.has(pUid)) return;
+        count++;
+        bytes += Number(p.size || p.blob.size) || 0;
+      });
+      return { count, bytes };
     }
   };
 
@@ -1186,6 +1412,7 @@
     bgLabelsHidden: true,   // 是否已隱藏底圖設備標籤
     activeFilters: {},      // 當前多條件篩選狀態: { [colKey]: Set([selectedValues]) }
     hideInspected: true,    // 是否隱藏已跑/已巡檢點位 (符合現場巡檢跑過隱藏之直覺體驗)
+    photoStatusFilter: "all", // 拍照狀態快速篩選: "all" | "no_photo" | "has_photo" | "today_photo"
     a4AutoRotate: (() => { try { return localStorage.getItem(A4_AUTO_ROTATE_LS_KEY) === "1"; } catch { return false; } })(),
     watermarkMode: (() => {
       try {
@@ -1319,6 +1546,8 @@
     controls.downloadJsonBtn = document.getElementById("batchDownloadJsonBtn");
     controls.restoreJsonBtn = document.getElementById("batchRestoreJsonBtn");
     controls.jsonFileInput = document.getElementById("batchJsonFileInput");
+    controls.photoFilterRow = document.getElementById("batchPhotoFilterRow");
+    controls.photoStorageStat = document.getElementById("batchPhotoStorageStat");
   }
 
   // 關閉其他面板 (使用全域互斥管理器)
@@ -1462,8 +1691,81 @@
   function shouldHideRecordCard(r) {
     if (!r) return true;
     if (r.filteredOut) return true;
+    const pf = state.photoStatusFilter || "all";
+    const cnt = r._photoCount || 0;
+    if (pf === "no_photo") {
+      if (cnt > 0) return true;
+      if (state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
+      return false;
+    }
+    if (pf === "has_photo") {
+      return cnt === 0;
+    }
+    if (pf === "today_photo") {
+      return !r._hasTodayPhoto;
+    }
     if (state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
     return false;
+  }
+
+  function applyBatchCardVisibility() {
+    if (!controls.list) return;
+    (state.records || []).forEach((r, idx) => {
+      const card = controls.list.querySelector(`.v2-batch-item[data-meter-uid="${r.uid}"]`)
+        || controls.list.querySelector(`.v2-batch-item[data-meter-idx="${idx}"]`);
+      if (card) {
+        card.style.display = shouldHideRecordCard(r) ? "none" : "";
+      }
+    });
+  }
+
+  function updatePhotoFilterUI() {
+    const row = controls.photoFilterRow || document.getElementById("batchPhotoFilterRow");
+    if (!row) return;
+    const active = state.photoStatusFilter || "all";
+    const base = (state.records || []).filter(r => !r.filteredOut);
+    let noCount = 0, hasCount = 0, todayCount = 0;
+    base.forEach(r => {
+      const cnt = r._photoCount || 0;
+      if (cnt > 0) {
+        hasCount++;
+        if (r._hasTodayPhoto) todayCount++;
+      } else {
+        noCount++;
+      }
+    });
+    const elAll = document.getElementById("batchPfAll");
+    const elNo = document.getElementById("batchPfNo");
+    const elHas = document.getElementById("batchPfHas");
+    const elToday = document.getElementById("batchPfToday");
+    if (elAll) elAll.textContent = String(base.length);
+    if (elNo) elNo.textContent = String(noCount);
+    if (elHas) elHas.textContent = String(hasCount);
+    if (elToday) elToday.textContent = String(todayCount);
+    row.querySelectorAll(".batch-photo-filter-pill").forEach(btn => {
+      btn.classList.toggle("is-active", btn.dataset.photoFilter === active);
+    });
+  }
+
+  function formatBatchStorageBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return "0 MB";
+    if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function updateBatchPhotoStorageStat() {
+    const el = controls.photoStorageStat || document.getElementById("batchPhotoStorageStat");
+    if (!el) return;
+    let totalPhotos = 0;
+    let totalBytes = 0;
+    (state.records || []).forEach(r => {
+      totalPhotos += Number(r._photoCount) || 0;
+      totalBytes += Number(r._photoBytes) || 0;
+    });
+    el.textContent = totalPhotos > 0
+      ? `📷 本批照片用量：${totalPhotos} 張 / ${formatBatchStorageBytes(totalBytes)}`
+      : "📷 本批照片用量：尚無照片（0 張）";
   }
 
   function shouldHideMarkerGroup(marker) {
@@ -1776,6 +2078,8 @@
     }
 
     updateFilterStatusUI(filterMatchesCount);
+    updatePhotoFilterUI();
+    applyBatchCardVisibility();
   }
 
   // 更新篩選按鈕、狀態提示條與統計徽章 UI
@@ -2767,6 +3071,9 @@
     }
 
     try {
+      const captured = window.BatchPhotoDB?.extractPhotoCaptureDate
+        ? await window.BatchPhotoDB.extractPhotoCaptureDate(file)
+        : null;
       const meta = {
         custNo: record.custNo,
         addr: record.addr,
@@ -2776,6 +3083,10 @@
         type,
         skipAutoRefresh: true
       };
+      if (captured) {
+        meta.createdAt = captured.createdAt;
+        meta.timeStr = captured.timeStr;
+      }
       await window.BatchPhotoDB.savePhoto(uid, record.custNo, type, file, meta);
       const savedList = await window.BatchPhotoDB.getPhotoListForUid(uid);
       const rec = state.records.find(r => r.uid === uid);
@@ -2849,16 +3160,23 @@
 
       // 智慧連動判定：根據剩餘相片數自動判定是否已跑 (有照片皆為已跑，0張自動恢復為未跑)
       const photoCount = photos.length;
+      const todayKey = getTodayLocalDateKey();
       const rec = state.records.find(r => r.uid === uid);
       if (rec) {
         rec._photoCount = photoCount;
+        rec._hasTodayPhoto = photos.some(p => getBatchPhotoDateKey(p) === todayKey);
+        rec._photoBytes = photos.reduce((s, p) => s + (Number(p?.size || p?.blob?.size) || 0), 0);
         updateRecordMarkerLabel(rec);
         if (photoCount > 0 && !rec.inspected) {
           setRecordInspectedState(rec, true);
         } else if (photoCount === 0 && rec.inspected) {
           setRecordInspectedState(rec, false);
+        } else {
+          updateCardInspectedUI(rec);
         }
       }
+      updatePhotoFilterUI();
+      updateBatchPhotoStorageStat();
     } catch (e) {
       console.warn("更新相片槽失敗：", e);
     }
@@ -2903,9 +3221,12 @@
         if (url) nextUrls.push(url);
         const safeUid = escapeHtml(uid);
         const safePhotoId = escapeHtml(photo.id);
+        const isSolo = Boolean(photo.soloPage || photo.meta?.soloPage);
+        const soloBadge = isSolo ? `<span class="batch-photo-solo-badge" title="A4 報表獨佔滿版一頁">滿版</span>` : "";
         return `
-          <div class="batch-photo-thumb-wrap" onclick="event.stopPropagation(); window.__previewBatchPhoto('${safeUid}', '${safePhotoId}');" title="第 ${idx + 1} 張（點擊放大預覽）">
+          <div class="batch-photo-thumb-wrap" onclick="event.stopPropagation(); window.__previewBatchPhoto('${safeUid}', '${safePhotoId}');" title="第 ${idx + 1} 張（點擊放大預覽、調順序或設滿版）">
             <span class="batch-photo-thumb-badge">#${idx + 1}</span>
+            ${soloBadge}
             <img class="batch-photo-thumb-img" src="${url}" alt="照片${idx + 1}" />
             <button type="button" class="batch-photo-thumb-del" onclick="event.stopPropagation(); window.__deleteBatchPhoto('${safeUid}', '${safePhotoId}');" title="刪除此相片">×</button>
           </div>
@@ -2938,7 +3259,8 @@
     if (!window.BatchPhotoDB) return;
     try {
       const allPhotos = await window.BatchPhotoDB.getAllPhotos();
-      state.records.forEach(r => { r._photoCount = 0; });
+      const todayKey = getTodayLocalDateKey();
+      state.records.forEach(r => { r._photoCount = 0; r._hasTodayPhoto = false; r._photoBytes = 0; });
       const validUids = new Set(state.records.map(r => r.uid));
       const photosByUid = new Map();
       allPhotos.forEach(p => {
@@ -2952,8 +3274,13 @@
       state.records.forEach(r => {
         const list = window.BatchPhotoDB.sortPhotos(photosByUid.get(r.uid) || []);
         r._photoCount = list.length;
+        r._hasTodayPhoto = list.some(p => getBatchPhotoDateKey(p) === todayKey);
+        r._photoBytes = list.reduce((s, p) => s + (Number(p?.size || p?.blob?.size) || 0), 0);
         updateSlotUI(r.uid, list);
       });
+      updatePhotoFilterUI();
+      applyBatchCardVisibility();
+      updateBatchPhotoStorageStat();
     } catch (e) {
       console.warn("批量刷新照片失敗：", e);
     }
@@ -2970,8 +3297,23 @@
 
     const navBar = modal.querySelector("#batchPhotoLightboxNav");
     const counterEl = modal.querySelector("#batchPhotoLightboxCounter");
+    const toolsBar = modal.querySelector("#batchPhotoLightboxTools");
+    const movePrevBtn = modal.querySelector("#batchPhotoMovePrevBtn");
+    const moveNextBtn = modal.querySelector("#batchPhotoMoveNextBtn");
+    const soloBtn = modal.querySelector("#batchPhotoSoloToggleBtn");
     if (navBar) navBar.style.display = total > 1 ? "flex" : "none";
     if (counterEl) counterEl.textContent = `第 ${idx + 1} / ${total} 張`;
+    if (toolsBar) {
+      toolsBar.style.display = state.isReadOnlyShare ? "none" : "flex";
+    }
+    if (movePrevBtn) movePrevBtn.disabled = idx <= 0;
+    if (moveNextBtn) moveNextBtn.disabled = idx >= total - 1;
+    if (soloBtn) {
+      const isSolo = Boolean(photo.soloPage || photo.meta?.soloPage);
+      soloBtn.classList.toggle("is-active", isSolo);
+      soloBtn.setAttribute("aria-pressed", String(isSolo));
+      soloBtn.textContent = isSolo ? "✓ 已設獨佔滿版" : "🖼️ 獨佔滿版";
+    }
 
     let displayBlob = photo.blob;
     try {
@@ -3032,6 +3374,11 @@
           <span class="batch-photo-lightbox-counter" id="batchPhotoLightboxCounter"></span>
           <button type="button" class="batch-photo-lightbox-nav-btn" id="batchPhotoLightboxNext">下一張 ▶</button>
         </div>
+        <div class="batch-photo-lightbox-tools" id="batchPhotoLightboxTools">
+          <button type="button" class="batch-photo-lightbox-tool-btn" id="batchPhotoMovePrevBtn" title="將此照片順序往前調一格">◀ 前移</button>
+          <button type="button" class="batch-photo-lightbox-tool-btn" id="batchPhotoMoveNextBtn" title="將此照片順序往後調一格">後移 ▶</button>
+          <button type="button" class="batch-photo-lightbox-tool-btn is-solo" id="batchPhotoSoloToggleBtn" aria-pressed="false" title="在 A4 巡查報告中將此照片獨立印為滿版一頁">🖼️ 獨佔滿版</button>
+        </div>
         <button type="button" class="batch-photo-lightbox-close">✕ 關閉預覽</button>
       `;
       document.body.appendChild(modal);
@@ -3044,6 +3391,47 @@
         e.stopPropagation();
         _lightboxState.idx += 1;
         renderBatchLightboxFrame();
+      });
+      const moveCurrentPhoto = async (delta) => {
+        if (state.isReadOnlyShare || !_lightboxState.list.length) return;
+        const curIdx = _lightboxState.idx;
+        const targetIdx = curIdx + delta;
+        if (targetIdx < 0 || targetIdx >= _lightboxState.list.length) return;
+        const curList = [..._lightboxState.list];
+        const [moved] = curList.splice(curIdx, 1);
+        curList.splice(targetIdx, 0, moved);
+        const uidVal = moved.uid || window.BatchPhotoDB.resolveUid(moved);
+        const orderedIds = curList.map(p => p.id);
+        const updatedList = await window.BatchPhotoDB.reorderPhotos(uidVal, orderedIds);
+        _lightboxState.list = updatedList;
+        _lightboxState.idx = targetIdx;
+        await renderBatchLightboxFrame();
+        showToast(`已調整照片順序為 #${targetIdx + 1}`);
+      };
+      modal.querySelector("#batchPhotoMovePrevBtn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        moveCurrentPhoto(-1);
+      });
+      modal.querySelector("#batchPhotoMoveNextBtn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        moveCurrentPhoto(1);
+      });
+      modal.querySelector("#batchPhotoSoloToggleBtn")?.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (state.isReadOnlyShare || !_lightboxState.list.length) return;
+        const photo = _lightboxState.list[_lightboxState.idx];
+        if (!photo) return;
+        const nextSolo = !Boolean(photo.soloPage || photo.meta?.soloPage);
+        const uidVal = photo.uid || window.BatchPhotoDB.resolveUid(photo);
+        const updated = await window.BatchPhotoDB.updatePhotoMeta(uidVal, photo.id, { soloPage: nextSolo });
+        if (updated) {
+          _lightboxState.list[_lightboxState.idx] = updated;
+        } else {
+          photo.soloPage = nextSolo;
+          photo.meta = { ...(photo.meta || {}), soloPage: nextSolo };
+        }
+        await renderBatchLightboxFrame();
+        showToast(nextSolo ? "🖼️ 已設為 A4 報表獨佔滿版一頁" : "已取消獨佔滿版（恢復自動並排）");
       });
     }
     renderBatchLightboxFrame();
@@ -3146,17 +3534,78 @@
     };
   }
 
+  const BATCH_EXPORT_PREFS_LS_KEY = "tp_batch_export_prefs_v1";
+
+  function readBatchExportPrefs() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(BATCH_EXPORT_PREFS_LS_KEY) || "{}");
+      return {
+        sortBy: ["seq", "photo_asc", "photo_desc", "custNo"].includes(parsed.sortBy) ? parsed.sortBy : "seq",
+        layoutMode: ["auto", "first_solo", "single"].includes(parsed.layoutMode) ? parsed.layoutMode : "auto"
+      };
+    } catch {
+      return { sortBy: "seq", layoutMode: "auto" };
+    }
+  }
+
+  function saveBatchExportPrefs(prefs) {
+    try {
+      localStorage.setItem(BATCH_EXPORT_PREFS_LS_KEY, JSON.stringify({
+        sortBy: prefs?.sortBy || "seq",
+        layoutMode: prefs?.layoutMode || "auto"
+      }));
+    } catch {}
+  }
+
+  function paginateRecordPhotos(photos, layoutMode = "auto") {
+    const list = Array.isArray(photos) ? photos : [];
+    if (!list.length) return [[]];
+    if (layoutMode === "single") {
+      return list.map(p => [p]);
+    }
+    const splitAuto = (items) => {
+      const chunks = [];
+      let buf = [];
+      items.forEach((item) => {
+        const isSolo = Boolean(item && typeof item === "object" && (item.soloPage || item.meta?.soloPage));
+        if (isSolo) {
+          if (buf.length) {
+            chunks.push(buf);
+            buf = [];
+          }
+          chunks.push([item]);
+        } else {
+          buf.push(item);
+          if (buf.length >= 2) {
+            chunks.push(buf);
+            buf = [];
+          }
+        }
+      });
+      if (buf.length) chunks.push(buf);
+      return chunks;
+    };
+    if (layoutMode === "first_solo" && list.length >= 3) {
+      return [[list[0]], ...splitAuto(list.slice(1))];
+    }
+    return splitAuto(list);
+  }
+
   function filterBatchExportData(records, photosByUid, scope) {
     const mode = scope?.mode || "all";
+    const sortBy = ["seq", "photo_asc", "photo_desc", "custNo"].includes(scope?.sortBy) ? scope.sortBy : "seq";
+    const layoutMode = ["auto", "first_solo", "single"].includes(scope?.layoutMode) ? scope.layoutMode : "auto";
+    const onlyFiltered = Boolean(scope?.onlyFiltered);
     const dateSet = scope?.dates instanceof Set
       ? scope.dates
       : new Set(Array.isArray(scope?.dates) ? scope.dates : []);
+    const baseRecords = onlyFiltered ? (records || []).filter(r => !r.filteredOut) : (records || []);
     const filteredRecords = [];
     const filteredPhotosByUid = new Map();
     let totalPhotos = 0;
     const sorter = window.BatchPhotoDB?.sortPhotos || ((arr) => [...(arr || [])]);
 
-    (records || []).forEach((r) => {
+    baseRecords.forEach((r) => {
       const rawList = sorter((photosByUid.get(r.uid) || []).filter(p => p && p.blob));
       let keptPhotos = rawList;
       if (mode === "dates") {
@@ -3169,6 +3618,36 @@
       filteredPhotosByUid.set(r.uid, keptPhotos);
       totalPhotos += keptPhotos.length;
     });
+
+    if (sortBy === "photo_asc" || sortBy === "photo_desc") {
+      const getRecordPhotoTime = (rec) => {
+        const list = filteredPhotosByUid.get(rec.uid) || [];
+        if (!list.length) return null;
+        const times = list
+          .map(p => Number(p?.createdAt || p?.meta?.createdAt || 0))
+          .filter(t => Number.isFinite(t) && t > 0);
+        if (!times.length) return null;
+        return sortBy === "photo_asc" ? Math.min(...times) : Math.max(...times);
+      };
+      filteredRecords.sort((a, b) => {
+        const ta = getRecordPhotoTime(a);
+        const tb = getRecordPhotoTime(b);
+        if (ta !== null && tb !== null && ta !== tb) {
+          return sortBy === "photo_asc" ? (ta - tb) : (tb - ta);
+        }
+        if (ta !== null && tb === null) return -1;
+        if (ta === null && tb !== null) return 1;
+        return (Number(a.seqNo) || 0) - (Number(b.seqNo) || 0);
+      });
+    } else if (sortBy === "custNo") {
+      filteredRecords.sort((a, b) => {
+        const ca = String(a.custNo || "").trim();
+        const cb = String(b.custNo || "").trim();
+        const cmp = ca.localeCompare(cb, "zh-Hant", { numeric: true });
+        if (cmp !== 0) return cmp;
+        return (Number(a.seqNo) || 0) - (Number(b.seqNo) || 0);
+      });
+    }
 
     const selectedDates = Array.from(dateSet).sort((a, b) => {
       if (a === "unknown") return 1;
@@ -3196,6 +3675,9 @@
       photosByUid: filteredPhotosByUid,
       totalPhotos,
       selectedDates,
+      sortBy,
+      layoutMode,
+      onlyFiltered,
       headerDatePrefix,
       headerDateLabel,
       scopeLabel
@@ -3203,25 +3685,10 @@
   }
 
   function promptBatchExportScope(actionType, records, photosByUid) {
-    const stats = collectBatchPhotoDateStats(records, photosByUid);
     const isZip = actionType === "zip";
-    const todayKey = stats.todayKey;
-
-    let defaultMode = "all";
-    const defaultDates = new Set();
-    let noticeHtml = "";
-
-    if (stats.hasToday) {
-      defaultMode = "dates";
-      defaultDates.add(todayKey);
-    } else if (stats.dateGroups.length > 0) {
-      defaultMode = "dates";
-      defaultDates.add(stats.dateGroups[0].dateKey);
-      noticeHtml = `<div class="batch-export-scope-notice">今日（${escapeHtml(todayKey)}）尚無拍照紀錄，已自動勾選最近拍照日 <strong>${escapeHtml(stats.dateGroups[0].label)}</strong></div>`;
-    } else {
-      defaultMode = "all";
-      noticeHtml = `<div class="batch-export-scope-notice">目前清單尚無任何拍照，將輸出完整清單（無拍照記錄）以供存查</div>`;
-    }
+    const prefs = readBatchExportPrefs();
+    const hasActiveFilter = (records || []).some(r => r.filteredOut);
+    const activeFilterCount = (records || []).filter(r => !r.filteredOut).length;
 
     return new Promise((resolve) => {
       let modal = document.getElementById("batchExportScopeModal");
@@ -3237,20 +3704,6 @@
         ? "全部照片＋完整清單報告（含未拍照頁）"
         : "全部清單（含「無拍照記錄」頁）";
 
-      const dateChipsHtml = stats.dateGroups.length
-        ? stats.dateGroups.map((g) => {
-            const checked = defaultDates.has(g.dateKey) ? "checked" : "";
-            const todayBadge = g.isToday ? `<span class="batch-export-today-tag">今日</span>` : "";
-            return `
-              <label class="batch-export-date-chip">
-                <input type="checkbox" class="batch-export-date-chk" value="${escapeHtml(g.dateKey)}" ${checked} />
-                <span class="batch-export-date-main">${escapeHtml(g.label)}${todayBadge}</span>
-                <span class="batch-export-date-stat">${g.recordCount} 戶 / ${g.photoCount} 張</span>
-              </label>
-            `;
-          }).join("")
-        : `<div class="batch-export-date-empty">此清單目前尚未拍攝任何照片</div>`;
-
       modal.innerHTML = `
         <div class="batch-export-scope-dialog" role="dialog" aria-modal="true" aria-labelledby="batchExportScopeTitle">
           <div class="batch-export-scope-head">
@@ -3258,39 +3711,61 @@
             <button type="button" class="batch-export-scope-close" id="batchScopeCloseBtn" aria-label="關閉">×</button>
           </div>
           <div class="batch-export-scope-body">
-            ${noticeHtml}
-            <label class="batch-export-scope-option ${defaultMode === "dates" ? "is-selected" : ""} ${stats.dateGroups.length === 0 ? "is-disabled" : ""}">
+            ${hasActiveFilter ? `
+              <label class="batch-export-filter-link-bar">
+                <input type="checkbox" id="batchScopeOnlyFilteredChk" />
+                <span>🌪️ 僅輸出目前清單條件篩選結果（<strong>${activeFilterCount}</strong> / ${records.length} 筆）</span>
+              </label>
+            ` : ""}
+            <div id="batchScopeNoticeSlot"></div>
+            <label class="batch-export-scope-option" id="batchScopeOptDates">
               <div class="batch-export-scope-radio-row">
-                <input type="radio" name="batchExportScopeMode" value="dates" ${defaultMode === "dates" ? "checked" : ""} ${stats.dateGroups.length === 0 ? "disabled" : ""} />
+                <input type="radio" name="batchExportScopeMode" value="dates" />
                 <span class="batch-export-scope-opt-title">📅 依拍照日期篩選</span>
                 <span class="batch-export-scope-opt-badge" id="batchScopeDatesBadge"></span>
               </div>
               <div class="batch-export-date-panel" id="batchScopeDatePanel">
-                <div class="batch-export-date-shortcuts">
-                  ${stats.hasToday ? `<button type="button" class="batch-export-mini-btn" id="batchScopeOnlyTodayBtn">僅選今天 (${escapeHtml(todayKey)})</button>` : ""}
-                  <button type="button" class="batch-export-mini-btn" id="batchScopeSelectAllDatesBtn">全選日期</button>
-                  <button type="button" class="batch-export-mini-btn" id="batchScopeClearDatesBtn">清空</button>
-                </div>
-                <div class="batch-export-date-list">${dateChipsHtml}</div>
+                <div class="batch-export-date-shortcuts" id="batchScopeShortcuts"></div>
+                <div class="batch-export-date-list" id="batchScopeDateList"></div>
                 <div class="batch-export-scope-hint">※ 同一戶跨天補拍時，僅輸出所選日期的照片，避免重複列印</div>
               </div>
             </label>
 
-            <label class="batch-export-scope-option ${defaultMode === "with_photos" ? "is-selected" : ""} ${stats.recordsWithPhotos === 0 ? "is-disabled" : ""}">
+            <label class="batch-export-scope-option" id="batchScopeOptWithPhotos">
               <div class="batch-export-scope-radio-row">
-                <input type="radio" name="batchExportScopeMode" value="with_photos" ${defaultMode === "with_photos" ? "checked" : ""} ${stats.recordsWithPhotos === 0 ? "disabled" : ""} />
+                <input type="radio" name="batchExportScopeMode" value="with_photos" />
                 <span class="batch-export-scope-opt-title">📷 全部已拍照（排除無拍照）</span>
-                <span class="batch-export-scope-opt-badge">${stats.recordsWithPhotos} 戶 / ${stats.totalPhotos} 張</span>
+                <span class="batch-export-scope-opt-badge" id="batchScopeWithPhotosBadge"></span>
               </div>
             </label>
 
-            <label class="batch-export-scope-option ${defaultMode === "all" ? "is-selected" : ""}">
+            <label class="batch-export-scope-option" id="batchScopeOptAll">
               <div class="batch-export-scope-radio-row">
-                <input type="radio" name="batchExportScopeMode" value="all" ${defaultMode === "all" ? "checked" : ""} />
+                <input type="radio" name="batchExportScopeMode" value="all" />
                 <span class="batch-export-scope-opt-title">📋 ${allLabelText}</span>
-                <span class="batch-export-scope-opt-badge">${stats.totalRecords} 戶 / ${stats.totalPhotos} 張</span>
+                <span class="batch-export-scope-opt-badge" id="batchScopeAllBadge"></span>
               </div>
             </label>
+
+            <div class="batch-export-prefs-grid">
+              <label class="batch-export-pref-field">
+                <span>電表排序</span>
+                <select id="batchScopeSortSelect">
+                  <option value="seq">依清單原編號 (#1, #2…)</option>
+                  <option value="photo_asc">依拍照時間（先拍先印）</option>
+                  <option value="photo_desc">依拍照時間（後拍先印）</option>
+                  <option value="custNo">依電號順序</option>
+                </select>
+              </label>
+              <label class="batch-export-pref-field">
+                <span>照片排版</span>
+                <select id="batchScopeLayoutSelect">
+                  <option value="auto">標準 2 張/頁（依獨佔設定）</option>
+                  <option value="first_solo">首張滿版（3 張以上 1+2）</option>
+                  <option value="single">全部 1 張/頁（全滿版）</option>
+                </select>
+              </label>
+            </div>
           </div>
           <div class="batch-export-scope-actions">
             <button type="button" class="v2-batch-btn-secondary" id="batchScopeCancelBtn">取消</button>
@@ -3299,31 +3774,162 @@
         </div>
       `;
 
-      const dateChks = Array.from(modal.querySelectorAll(".batch-export-date-chk"));
+      const onlyFilteredChk = modal.querySelector("#batchScopeOnlyFilteredChk");
+      const noticeSlot = modal.querySelector("#batchScopeNoticeSlot");
+      const optDates = modal.querySelector("#batchScopeOptDates");
+      const optWithPhotos = modal.querySelector("#batchScopeOptWithPhotos");
+      const optAll = modal.querySelector("#batchScopeOptAll");
+      const shortcutsEl = modal.querySelector("#batchScopeShortcuts");
+      const dateListEl = modal.querySelector("#batchScopeDateList");
+      const datesBadge = modal.querySelector("#batchScopeDatesBadge");
+      const withPhotosBadge = modal.querySelector("#batchScopeWithPhotosBadge");
+      const allBadge = modal.querySelector("#batchScopeAllBadge");
+      const datePanel = modal.querySelector("#batchScopeDatePanel");
+      const sortSelect = modal.querySelector("#batchScopeSortSelect");
+      const layoutSelect = modal.querySelector("#batchScopeLayoutSelect");
       const modeRadios = Array.from(modal.querySelectorAll('input[name="batchExportScopeMode"]'));
       const confirmBtn = modal.querySelector("#batchScopeConfirmBtn");
       const cancelBtn = modal.querySelector("#batchScopeCancelBtn");
       const closeBtn = modal.querySelector("#batchScopeCloseBtn");
-      const datesBadge = modal.querySelector("#batchScopeDatesBadge");
-      const datePanel = modal.querySelector("#batchScopeDatePanel");
+
+      if (sortSelect) sortSelect.value = prefs.sortBy;
+      if (layoutSelect) layoutSelect.value = prefs.layoutMode;
+
+      const getDateChks = () => Array.from(modal.querySelectorAll(".batch-export-date-chk"));
+
+      const rebuildDateListForSource = (preserveSelectedSet = null) => {
+        const useFiltered = Boolean(onlyFilteredChk && onlyFilteredChk.checked);
+        const sourceRecs = useFiltered ? records.filter(r => !r.filteredOut) : records;
+        const stats = collectBatchPhotoDateStats(sourceRecs, photosByUid);
+        const todayKey = stats.todayKey;
+
+        let defaultMode = "all";
+        const selectedSet = new Set();
+        let noticeHtml = "";
+
+        if (preserveSelectedSet && preserveSelectedSet.size > 0) {
+          stats.dateGroups.forEach(g => {
+            if (preserveSelectedSet.has(g.dateKey)) selectedSet.add(g.dateKey);
+          });
+        }
+
+        if (selectedSet.size === 0) {
+          if (stats.hasToday) {
+            defaultMode = "dates";
+            selectedSet.add(todayKey);
+          } else if (stats.dateGroups.length > 0) {
+            defaultMode = "dates";
+            selectedSet.add(stats.dateGroups[0].dateKey);
+            noticeHtml = `<div class="batch-export-scope-notice">今日（${escapeHtml(todayKey)}）尚無拍照紀錄，已自動勾選最近拍照日 <strong>${escapeHtml(stats.dateGroups[0].label)}</strong></div>`;
+          } else {
+            defaultMode = "all";
+            noticeHtml = `<div class="batch-export-scope-notice">目前清單尚無任何拍照，將輸出完整清單（無拍照記錄）以供存查</div>`;
+          }
+        } else {
+          defaultMode = modeRadios.find(r => r.checked)?.value || "dates";
+        }
+
+        if (noticeSlot) noticeSlot.innerHTML = noticeHtml;
+
+        const datesRadio = modeRadios.find(r => r.value === "dates");
+        const withPhotosRadio = modeRadios.find(r => r.value === "with_photos");
+        const allRadio = modeRadios.find(r => r.value === "all");
+
+        if (datesRadio) datesRadio.disabled = stats.dateGroups.length === 0;
+        if (optDates) optDates.classList.toggle("is-disabled", stats.dateGroups.length === 0);
+        if (withPhotosRadio) withPhotosRadio.disabled = stats.recordsWithPhotos === 0;
+        if (optWithPhotos) optWithPhotos.classList.toggle("is-disabled", stats.recordsWithPhotos === 0);
+        if (withPhotosBadge) withPhotosBadge.textContent = `${stats.recordsWithPhotos} 戶 / ${stats.totalPhotos} 張`;
+        if (allBadge) allBadge.textContent = `${stats.totalRecords} 戶 / ${stats.totalPhotos} 張`;
+
+        if (shortcutsEl) {
+          shortcutsEl.innerHTML = `
+            ${stats.hasToday ? `<button type="button" class="batch-export-mini-btn" id="batchScopeOnlyTodayBtn">僅選今天 (${escapeHtml(todayKey)})</button>` : ""}
+            <button type="button" class="batch-export-mini-btn" id="batchScopeSelectAllDatesBtn">全選日期</button>
+            <button type="button" class="batch-export-mini-btn" id="batchScopeClearDatesBtn">清空</button>
+          `;
+        }
+
+        if (dateListEl) {
+          dateListEl.innerHTML = stats.dateGroups.length
+            ? stats.dateGroups.map((g) => {
+                const checked = selectedSet.has(g.dateKey) ? "checked" : "";
+                const todayBadge = g.isToday ? `<span class="batch-export-today-tag">今日</span>` : "";
+                return `
+                  <label class="batch-export-date-chip">
+                    <input type="checkbox" class="batch-export-date-chk" value="${escapeHtml(g.dateKey)}" ${checked} />
+                    <span class="batch-export-date-main">${escapeHtml(g.label)}${todayBadge}</span>
+                    <span class="batch-export-date-stat">${g.recordCount} 戶 / ${g.photoCount} 張</span>
+                  </label>
+                `;
+              }).join("")
+            : `<div class="batch-export-date-empty">此清單目前尚未拍攝任何照片</div>`;
+        }
+
+        modeRadios.forEach(r => {
+          r.checked = (r.value === defaultMode);
+        });
+        if (defaultMode === "dates" && datesRadio?.disabled && allRadio) {
+          allRadio.checked = true;
+        }
+
+        getDateChks().forEach(chk => chk.addEventListener("change", () => {
+          if (datesRadio && !datesRadio.disabled) datesRadio.checked = true;
+          refreshDialogUi();
+        }));
+
+        modal.querySelector("#batchScopeOnlyTodayBtn")?.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (datesRadio && !datesRadio.disabled) datesRadio.checked = true;
+          getDateChks().forEach(c => { c.checked = (c.value === todayKey); });
+          refreshDialogUi();
+        });
+
+        modal.querySelector("#batchScopeSelectAllDatesBtn")?.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (datesRadio && !datesRadio.disabled) datesRadio.checked = true;
+          getDateChks().forEach(c => { c.checked = true; });
+          refreshDialogUi();
+        });
+
+        modal.querySelector("#batchScopeClearDatesBtn")?.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          getDateChks().forEach(c => { c.checked = false; });
+          refreshDialogUi();
+        });
+
+        return stats;
+      };
 
       const getCurrentScope = () => {
         const checkedRadio = modeRadios.find(r => r.checked);
         const mode = checkedRadio ? checkedRadio.value : "all";
-        const dates = dateChks.filter(c => c.checked).map(c => c.value);
-        return { mode, dates };
+        const dates = getDateChks().filter(c => c.checked).map(c => c.value);
+        const sortBy = sortSelect ? sortSelect.value : "seq";
+        const layoutMode = layoutSelect ? layoutSelect.value : "auto";
+        const onlyFiltered = Boolean(onlyFilteredChk && onlyFilteredChk.checked);
+        return { mode, dates, sortBy, layoutMode, onlyFiltered };
       };
 
       const refreshDialogUi = () => {
         const scope = getCurrentScope();
-        modal.querySelectorAll(".batch-export-scope-option").forEach((opt) => {
+        [optDates, optWithPhotos, optAll].forEach((opt) => {
+          if (!opt) return;
           const r = opt.querySelector('input[name="batchExportScopeMode"]');
           opt.classList.toggle("is-selected", Boolean(r && r.checked));
         });
+        const hasAnyDates = getDateChks().length > 0;
         if (datePanel) {
-          datePanel.style.display = scope.mode === "dates" && stats.dateGroups.length > 0 ? "block" : "none";
+          datePanel.style.display = scope.mode === "dates" && hasAnyDates ? "block" : "none";
         }
-        const datesPreview = filterBatchExportData(records, photosByUid, { mode: "dates", dates: scope.dates });
+        const datesPreview = filterBatchExportData(records, photosByUid, {
+          mode: "dates",
+          dates: scope.dates,
+          onlyFiltered: scope.onlyFiltered
+        });
         if (datesBadge) {
           datesBadge.textContent = `${datesPreview.records.length} 戶 / ${datesPreview.totalPhotos} 張`;
         }
@@ -3357,34 +3963,8 @@
       };
 
       modeRadios.forEach(r => r.addEventListener("change", refreshDialogUi));
-      dateChks.forEach(chk => chk.addEventListener("change", () => {
-        const datesRadio = modeRadios.find(r => r.value === "dates");
-        if (datesRadio && !datesRadio.disabled) datesRadio.checked = true;
-        refreshDialogUi();
-      }));
-
-      modal.querySelector("#batchScopeOnlyTodayBtn")?.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const datesRadio = modeRadios.find(r => r.value === "dates");
-        if (datesRadio && !datesRadio.disabled) datesRadio.checked = true;
-        dateChks.forEach(c => { c.checked = (c.value === todayKey); });
-        refreshDialogUi();
-      });
-
-      modal.querySelector("#batchScopeSelectAllDatesBtn")?.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const datesRadio = modeRadios.find(r => r.value === "dates");
-        if (datesRadio && !datesRadio.disabled) datesRadio.checked = true;
-        dateChks.forEach(c => { c.checked = true; });
-        refreshDialogUi();
-      });
-
-      modal.querySelector("#batchScopeClearDatesBtn")?.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        dateChks.forEach(c => { c.checked = false; });
+      onlyFilteredChk?.addEventListener("change", () => {
+        rebuildDateListForSource(null);
         refreshDialogUi();
       });
 
@@ -3393,9 +3973,14 @@
       };
       cancelBtn.addEventListener("click", () => cleanupAndResolve(null));
       closeBtn.addEventListener("click", () => cleanupAndResolve(null));
-      confirmBtn.addEventListener("click", () => cleanupAndResolve(getCurrentScope()));
+      confirmBtn.addEventListener("click", () => {
+        const finalScope = getCurrentScope();
+        saveBatchExportPrefs({ sortBy: finalScope.sortBy, layoutMode: finalScope.layoutMode });
+        cleanupAndResolve(finalScope);
+      });
       document.addEventListener("keydown", onKeyDown, true);
 
+      rebuildDateListForSource(null);
       refreshDialogUi();
       modal.style.display = "flex";
     });
@@ -3404,36 +3989,52 @@
   function buildA4ReportPagesHtml(records, resolveImgSrcs, options = {}) {
     const headerDatePrefix = options.headerDatePrefix || "日期";
     const todayStr = options.headerDateLabel || formatDateKeySlash(getTodayLocalDateKey());
+    const layoutMode = options.layoutMode || "auto";
     const pages = [];
     records.forEach((r) => {
       const resolved = resolveImgSrcs(r);
-      let srcList = [];
-      if (Array.isArray(resolved)) {
-        srcList = resolved.map(x => (typeof x === "string" ? x : x?.src)).filter(Boolean);
-      } else if (resolved && typeof resolved === "object") {
-        if (resolved.meterSrc) srcList.push(resolved.meterSrc);
-        if (resolved.sceneSrc) srcList.push(resolved.sceneSrc);
+      let chunkList = null;
+      let totalPhotos = 0;
+
+      if (resolved && !Array.isArray(resolved) && Array.isArray(resolved.chunks)) {
+        chunkList = resolved.chunks
+          .map(c => (Array.isArray(c) ? c.map(x => (typeof x === "string" ? x : x?.src)).filter(Boolean) : []));
+        totalPhotos = chunkList.reduce((sum, c) => sum + c.length, 0);
+      } else {
+        let srcList = [];
+        if (Array.isArray(resolved)) {
+          srcList = resolved.map(x => (typeof x === "string" ? x : x?.src)).filter(Boolean);
+        } else if (resolved && typeof resolved === "object") {
+          if (resolved.meterSrc) srcList.push(resolved.meterSrc);
+          if (resolved.sceneSrc) srcList.push(resolved.sceneSrc);
+        }
+        totalPhotos = srcList.length;
+        chunkList = totalPhotos > 0 ? paginateRecordPhotos(srcList, layoutMode) : [[]];
       }
 
-      if (srcList.length === 0) {
-        pages.push({ record: r, chunk: [], subPageIndex: 0, totalSubPages: 1, totalPhotos: 0 });
+      if (!chunkList.length || totalPhotos === 0) {
+        pages.push({ record: r, chunk: [], photoOffset: 0, subPageIndex: 0, totalSubPages: 1, totalPhotos: 0 });
       } else {
-        const totalSubPages = Math.ceil(srcList.length / 2);
+        const totalSubPages = chunkList.length;
+        let offset = 0;
         for (let sub = 0; sub < totalSubPages; sub++) {
+          const chunk = chunkList[sub];
           pages.push({
             record: r,
-            chunk: srcList.slice(sub * 2, sub * 2 + 2),
+            chunk,
+            photoOffset: offset,
             subPageIndex: sub,
             totalSubPages,
-            totalPhotos: srcList.length
+            totalPhotos
           });
+          offset += chunk.length;
         }
       }
     });
 
     const totalPages = pages.length;
     return pages.map((pageItem, globalIdx) => {
-      const { record: r, chunk, subPageIndex, totalSubPages, totalPhotos } = pageItem;
+      const { record: r, chunk, photoOffset, subPageIndex, totalSubPages, totalPhotos } = pageItem;
       const formattedCustNo = formatCustNo(r.custNo);
 
       let photosRowHtml = "";
@@ -3446,7 +4047,7 @@
           </div>
         `;
       } else if (chunk.length === 1) {
-        const photoNum = subPageIndex * 2 + 1;
+        const photoNum = photoOffset + 1;
         photosRowHtml = `
           <div class="batch-a4-photos-row is-single">
             <div class="batch-a4-photo-box">
@@ -3455,8 +4056,8 @@
           </div>
         `;
       } else {
-        const num1 = subPageIndex * 2 + 1;
-        const num2 = subPageIndex * 2 + 2;
+        const num1 = photoOffset + 1;
+        const num2 = photoOffset + 2;
         photosRowHtml = `
           <div class="batch-a4-photos-row">
             <div class="batch-a4-photo-box">
@@ -3572,12 +4173,16 @@
       document.body.appendChild(printContainer);
     }
 
-    const resolvedUrls = new Map();
+    const resolvedPagesByUid = new Map();
     await Promise.all(filtered.records.map(async (r) => {
       const recPhotos = filtered.photosByUid.get(r.uid) || [];
-      const urls = [];
-      for (let i = 0; i < recPhotos.length; i += 2) {
-        const chunk = recPhotos.slice(i, i + 2);
+      if (!recPhotos.length) {
+        resolvedPagesByUid.set(r.uid, { chunks: [[]] });
+        return;
+      }
+      const photoChunks = paginateRecordPhotos(recPhotos, filtered.layoutMode);
+      const renderedChunks = [];
+      for (const chunk of photoChunks) {
         const isDual = chunk.length >= 2;
         const targetOrientation = isDual ? "portrait" : "landscape";
         const chunkUrls = await Promise.all(chunk.map(async (photo) => {
@@ -3596,14 +4201,15 @@
           _printBlobUrls.push(u);
           return u;
         }));
-        urls.push(...chunkUrls);
+        renderedChunks.push(chunkUrls);
       }
-      resolvedUrls.set(r.uid, urls);
+      resolvedPagesByUid.set(r.uid, { chunks: renderedChunks });
     }));
 
-    const pagesHtml = buildA4ReportPagesHtml(filtered.records, (r) => resolvedUrls.get(r.uid) || [], {
+    const pagesHtml = buildA4ReportPagesHtml(filtered.records, (r) => resolvedPagesByUid.get(r.uid) || { chunks: [[]] }, {
       headerDatePrefix: filtered.headerDatePrefix,
-      headerDateLabel: filtered.headerDateLabel
+      headerDateLabel: filtered.headerDateLabel,
+      layoutMode: filtered.layoutMode
     });
 
     printContainer.innerHTML = pagesHtml;
@@ -3701,15 +4307,22 @@
           }
           photosFolder.file(fileName, outBlob, { compression: "STORE" });
           photoCsvRows.push([seq, custNo, record.addr || "", record.code || "", record.pole || "", typeLabel, fileName, photo.timeStr || ""]);
-          srcUrls.push("photos/" + encodeURIComponent(fileName));
+          srcUrls.push({
+            src: "photos/" + encodeURIComponent(fileName),
+            soloPage: Boolean(photo.soloPage || photo.meta?.soloPage),
+            meta: photo.meta
+          });
         }
-        archivedFileMap.set(record.uid, srcUrls);
+        const pagedSrcs = paginateRecordPhotos(srcUrls, filtered.layoutMode)
+          .map(grp => grp.map(item => item.src));
+        archivedFileMap.set(record.uid, { chunks: pagedSrcs });
       }
 
       const offlineHtml = generateOfflineHtmlReport(filtered.records, archivedFileMap, {
         headerDatePrefix: filtered.headerDatePrefix,
         headerDateLabel: filtered.headerDateLabel,
-        scopeLabel: filtered.scopeLabel
+        scopeLabel: filtered.scopeLabel,
+        layoutMode: filtered.layoutMode
       });
       zip.file("現場拍照存證報告.html", offlineHtml, { compression: "DEFLATE", compressionOptions: { level: 6 } });
 
@@ -4185,8 +4798,8 @@
     }));
   }
 
-  // --- 本機檔案備份與讀取 (免登入、公司內網最佳、外勤手機零門檻互傳) ---
-  function downloadBatchJson() {
+  // --- 本機檔案備份與讀取 (免登入、公司內網最佳、支援含相片完整 ZIP 與純 JSON 向下相容) ---
+  async function downloadBatchJson(formatOverride = null) {
     if (state.isReadOnlyShare) {
       showToast("現場巡查模式禁止下載備份檔！", "dup");
       return;
@@ -4196,11 +4809,96 @@
       return;
     }
     const cleanRecords = getCleanRecords();
-    const jsonStr = JSON.stringify(cleanRecords, null, 2);
-    const blob = new Blob([jsonStr], { type: "application/json;charset=utf-8" });
+    const validUids = new Set(cleanRecords.map(r => r.uid));
+    let validPhotos = [];
+    if (window.BatchPhotoDB) {
+      try {
+        const allPhotos = await window.BatchPhotoDB.getAllPhotos();
+        validPhotos = (allPhotos || []).filter(p => p && p.blob && validUids.has(window.BatchPhotoDB.resolveUid(p)));
+      } catch {}
+    }
+
+    let chosenFormat = (formatOverride === "zip" || formatOverride === "json") ? formatOverride : null;
+    if (!chosenFormat) {
+      if (validPhotos.length > 0 && window.GlobalModal && window.GlobalModal.show) {
+        chosenFormat = await new Promise((resolve) => {
+          window.GlobalModal.show({
+            title: "💾 選擇本機備份格式",
+            content: `本批共 <strong>${cleanRecords.length}</strong> 筆電表與 <strong>${validPhotos.length}</strong> 張存證照片。<br><br>若要完整帶走照片（跨裝置或重整後還原不遺失），建議選「含相片完整備份 (.zip)」。`,
+            type: "confirm",
+            confirmText: `📦 含相片完整備份 (.zip)`,
+            discardText: `📄 僅文字清單 (.json)`,
+            cancelText: "取消",
+            onConfirm: () => resolve("zip"),
+            onDiscard: () => resolve("json"),
+            onCancel: () => resolve("cancel")
+          });
+        });
+        if (chosenFormat === "cancel") return;
+      } else {
+        chosenFormat = "json";
+      }
+    }
+
     const now = new Date();
     const pad = (n) => String(n).padStart(2, "0");
     const timeStr = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
+
+    if (chosenFormat === "zip" && validPhotos.length > 0) {
+      try {
+        window.__bookmarkDriveProgress?.update("batch", 10, `正在壓縮打包 ${validPhotos.length} 張照片…`);
+        await ensureJSZip();
+        const zip = new JSZip();
+        zip.file("records.json", JSON.stringify(cleanRecords, null, 2), { compression: "DEFLATE", compressionOptions: { level: 6 } });
+        const pFolder = zip.folder("photos");
+        validPhotos.forEach((p, idx) => {
+          pFolder.file(p.id + ".jpg", p.blob, { compression: "STORE" });
+          const rawOrder = p.sortOrder ?? p.meta?.sortOrder;
+          const metaPayload = {
+            ...(p.meta || {}),
+            width: Number(p.width) || 0,
+            height: Number(p.height) || 0,
+            watermarked: (p.watermarked === false || p.meta?.watermarked === false) ? false : true,
+            createdAt: p.createdAt || p.meta?.createdAt || Date.now(),
+            timeStr: p.timeStr || p.meta?.timeStr || "",
+            soloPage: Boolean(p.soloPage || p.meta?.soloPage)
+          };
+          if (rawOrder !== undefined && rawOrder !== null && rawOrder !== "" && Number.isFinite(Number(rawOrder))) {
+            metaPayload.sortOrder = Number(rawOrder);
+          }
+          zip.file("meta_" + p.id + ".json", JSON.stringify(metaPayload), { compression: "DEFLATE", compressionOptions: { level: 6 } });
+          if (idx % 5 === 0 || idx === validPhotos.length - 1) {
+            window.__bookmarkDriveProgress?.update("batch", 15 + Math.round(((idx + 1) / validPhotos.length) * 35), `整理照片 ${idx + 1} / ${validPhotos.length}…`);
+          }
+        });
+        const zipBlob = await zip.generateAsync(
+          { type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } },
+          (meta) => {
+            const pct = Math.round(meta?.percent || 0);
+            window.__bookmarkDriveProgress?.update("batch", 50 + Math.round(pct * 0.48), `產出本機 ZIP 檔 ${pct}%…`);
+          }
+        );
+        const filename = `批次電表完整備份_${timeStr}_${cleanRecords.length}只_${validPhotos.length}照.zip`;
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(zipBlob);
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        window.__bookmarkDriveProgress?.update("batch", 100, "備份完成");
+        showToast(`💾 已下載完整備份 ${cleanRecords.length} 筆、${validPhotos.length} 張照片 (${filename})！`);
+      } catch (err) {
+        console.error("本機 ZIP 備份失敗：", err);
+        showToast("本機 ZIP 備份失敗：" + err.message, "error");
+      } finally {
+        window.__bookmarkDriveProgress?.hide("batch");
+      }
+      return;
+    }
+
+    const jsonStr = JSON.stringify(cleanRecords, null, 2);
+    const blob = new Blob([jsonStr], { type: "application/json;charset=utf-8" });
     const filename = `批次電表標記_${timeStr}.json`;
 
     const a = document.createElement("a");
@@ -4213,81 +4911,157 @@
     showToast(`💾 已下載 ${cleanRecords.length} 筆電表備份檔 (${filename})！`);
   }
 
-  function restoreBatchJson(file) {
+  async function restoreBatchJson(file, modeOverride = null) {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async (e) => {
-      try {
-        const text = e.target.result;
-        const parsed = JSON.parse(text);
-        if (!Array.isArray(parsed)) {
-          showToast("備份檔格式不符（須為 JSON 陣列）！", "error");
+    const isZip = /\.zip$/i.test(file.name || "") || file.type === "application/zip";
+    try {
+      let parsed = null;
+      const pendingPhotoEntries = [];
+
+      if (isZip) {
+        window.__bookmarkDriveProgress?.update("batch", 10, "正在讀取並解壓本機 ZIP 備份…");
+        await ensureJSZip();
+        const zip = await JSZip.loadAsync(file);
+        const recordsFile = zip.file("records.json") || zip.file("batch.json") || zip.file("meters.json");
+        if (!recordsFile) {
+          showToast("ZIP 備份檔缺少 records.json，無法還原！", "error");
           return;
         }
-        if (!parsed.length) {
-          showToast("備份檔為空資料！", "dup");
-          return;
+        parsed = JSON.parse(await recordsFile.async("string"));
+        if (!Array.isArray(parsed) && parsed && typeof parsed === "object") {
+          if (Array.isArray(parsed.records)) parsed = parsed.records;
+          else if (Array.isArray(parsed.meters)) parsed = parsed.meters;
+          else if (Array.isArray(parsed.data)) parsed = parsed.data;
+          else if (Array.isArray(parsed.items)) parsed = parsed.items;
+          else if (Array.isArray(parsed.bookmarks)) parsed = parsed.bookmarks;
         }
-        const incoming = normalizeImportedRecords(parsed);
-        let finalRecords = incoming;
-        let mode = "replace";
-        if (state.records.length > 0 && window.GlobalModal && window.GlobalModal.show) {
-          mode = await new Promise((resolve) => {
-            window.GlobalModal.show({
-              title: "選擇還原方式",
-              content: `備份檔有 <strong>${incoming.length}</strong> 筆，本機目前已有 <strong>${state.records.length}</strong> 筆批次電表。請選擇還原方式（點取消不會異動本機資料）：`,
-              type: "confirm",
-              confirmText: "合併到現有",
-              discardText: "完全取代覆蓋",
-              cancelText: "取消",
-              onConfirm: () => resolve("merge"),
-              onDiscard: () => resolve("replace"),
-              onCancel: () => resolve("cancel")
-            });
-          });
-          if (mode === "cancel") return;
-        }
-        if (mode === "merge") {
-          const getKey = (r) => r.uid || (r.custNo ? `c_${r.custNo}` : (r.addr ? `a_${r.addr}` : JSON.stringify(r)));
-          const incomingMap = new Map();
-          incoming.forEach(r => incomingMap.set(getKey(r), r));
-          const merged = state.records.map(r => {
-            const k = getKey(r);
-            const match = incomingMap.get(k);
-            if (match && match.inspected !== undefined) {
-              return { ...r, inspected: Boolean(match.inspected) };
+        if (window.BatchPhotoDB) {
+          const photoFiles = zip.file(/^photos\//).filter(pf => !pf.dir);
+          for (let idx = 0; idx < photoFiles.length; idx++) {
+            const pf = photoFiles[idx];
+            const pBlob = await pf.async("blob");
+            const pId = pf.name.replace(/^photos\//, "").replace(/\.jpg$/i, "");
+            let meta = {};
+            const metaFile = zip.file("meta_" + pId + ".json");
+            if (metaFile) {
+              try { meta = JSON.parse(await metaFile.async("string")); } catch {}
             }
-            return r;
-          });
-          const existKeys = new Set(merged.map(getKey));
-          const newItems = incoming.filter(r => !existKeys.has(getKey(r)));
-          finalRecords = [...merged, ...newItems];
-        } else if (state.records.length > 0 && window.BatchPhotoDB && typeof window.BatchPhotoDB.clearAllPhotos === "function") {
-          try { await window.BatchPhotoDB.clearAllPhotos(); } catch {}
+            const parts = pId.split("_");
+            const pType = parts.pop();
+            const uid = parts.join("_");
+            const entry = {
+              id: pId,
+              uid,
+              custNo: meta.custNo || "",
+              type: pType || "meter",
+              blob: pBlob,
+              width: Number(meta.width) || 1600,
+              height: Number(meta.height) || 1200,
+              size: pBlob.size,
+              createdAt: Number(meta.createdAt) || Date.now(),
+              timeStr: meta.timeStr || "",
+              watermarked: meta.watermarked === false ? false : true,
+              soloPage: Boolean(meta.soloPage),
+              meta
+            };
+            if (meta.sortOrder !== undefined && meta.sortOrder !== null && meta.sortOrder !== "" && Number.isFinite(Number(meta.sortOrder))) {
+              entry.sortOrder = Number(meta.sortOrder);
+            }
+            pendingPhotoEntries.push(entry);
+            if (idx % 5 === 0 || idx === photoFiles.length - 1) {
+              window.__bookmarkDriveProgress?.update("batch", 15 + Math.round(((idx + 1) / Math.max(1, photoFiles.length)) * 65), `解壓相片 ${idx + 1} / ${photoFiles.length}…`);
+            }
+          }
         }
-        state.records = finalRecords;
-        state.activeFilters = {};
-        localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
-        hideBackgroundPoleLabels();
-        renderBatchMarkers();
-        renderBatchList();
-        updateSummaryBadges();
-        updateFilterStatusUI(state.records.length);
-        switchTab("list");
-        const map = getMap();
-        if (map && state.records.length > 0) {
-          const bounds = getBatchRecordsBounds();
-          if (bounds && bounds.isValid()) map.fitBounds(bounds, { padding: [50, 50], maxZoom: 18 });
-        }
-        showToast(mode === "merge"
-          ? `📂 已合併匯入批次電表，目前共 ${state.records.length} 筆！`
-          : `📂 成功還原 ${state.records.length} 筆電表標記！`);
-      } catch (err) {
-        showToast("解析備份檔失敗：" + err.message, "error");
+      } else {
+        const text = await file.text();
+        parsed = JSON.parse(text);
       }
-    };
-    reader.readAsText(file, "utf-8");
+
+      if (!Array.isArray(parsed)) {
+        showToast("備份檔格式不符（須為 JSON 陣列或完整 ZIP）！", "error");
+        return;
+      }
+      if (!parsed.length) {
+        showToast("備份檔為空資料！", "dup");
+        return;
+      }
+
+      const incoming = normalizeImportedRecords(parsed);
+      let finalRecords = incoming;
+      let mode = (modeOverride === "merge" || modeOverride === "replace") ? modeOverride : "replace";
+      if (!modeOverride && state.records.length > 0 && window.GlobalModal && window.GlobalModal.show) {
+        const photoHint = pendingPhotoEntries.length > 0 ? `（含 <strong>${pendingPhotoEntries.length}</strong> 張相片）` : "";
+        mode = await new Promise((resolve) => {
+          window.GlobalModal.show({
+            title: "選擇還原方式",
+            content: `備份檔有 <strong>${incoming.length}</strong> 筆${photoHint}，本機目前已有 <strong>${state.records.length}</strong> 筆批次電表。請選擇還原方式（點取消不會異動本機資料）：`,
+            type: "confirm",
+            confirmText: "合併到現有",
+            discardText: "完全取代覆蓋",
+            cancelText: "取消",
+            onConfirm: () => resolve("merge"),
+            onDiscard: () => resolve("replace"),
+            onCancel: () => resolve("cancel")
+          });
+        });
+        if (mode === "cancel") return;
+      }
+
+      if (mode === "merge") {
+        const getKey = (r) => r.uid || (r.custNo ? `c_${r.custNo}` : (r.addr ? `a_${r.addr}` : JSON.stringify(r)));
+        const incomingMap = new Map();
+        incoming.forEach(r => incomingMap.set(getKey(r), r));
+        const merged = state.records.map(r => {
+          const k = getKey(r);
+          const match = incomingMap.get(k);
+          if (match && match.inspected !== undefined) {
+            return { ...r, inspected: Boolean(match.inspected) };
+          }
+          return r;
+        });
+        const existKeys = new Set(merged.map(getKey));
+        const newItems = incoming.filter(r => !existKeys.has(getKey(r)));
+        finalRecords = [...merged, ...newItems];
+      } else if (window.BatchPhotoDB && typeof window.BatchPhotoDB.clearAllPhotos === "function") {
+        try { await window.BatchPhotoDB.clearAllPhotos(); } catch {}
+      }
+
+      let restoredPhotosCount = 0;
+      if (pendingPhotoEntries.length > 0 && window.BatchPhotoDB) {
+        window.__bookmarkDriveProgress?.update("batch", 85, `寫入 ${pendingPhotoEntries.length} 張相片至本機…`);
+        restoredPhotosCount = await window.BatchPhotoDB.importPhotoEntries(pendingPhotoEntries);
+      }
+
+      state.records = finalRecords;
+      state.activeFilters = {};
+      state.photoStatusFilter = "all";
+      localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
+      hideBackgroundPoleLabels();
+      renderBatchMarkers();
+      renderBatchList();
+      updateSummaryBadges();
+      updateFilterStatusUI(state.records.length);
+      switchTab("list");
+      const map = getMap();
+      if (map && state.records.length > 0) {
+        const bounds = getBatchRecordsBounds();
+        if (bounds && bounds.isValid()) map.fitBounds(bounds, { padding: [50, 50], maxZoom: 18 });
+      }
+      window.__bookmarkDriveProgress?.update("batch", 100, "還原完成");
+      const photoMsg = restoredPhotosCount > 0 ? `（含 ${restoredPhotosCount} 張存證相片）` : "";
+      showToast(mode === "merge"
+        ? `📂 已合併匯入批次電表${photoMsg}，目前共 ${state.records.length} 筆！`
+        : `📂 成功還原 ${state.records.length} 筆電表標記${photoMsg}！`);
+    } catch (err) {
+      console.error("解析備份檔失敗：", err);
+      showToast("解析備份檔失敗：" + err.message, "error");
+    } finally {
+      window.__bookmarkDriveProgress?.hide("batch");
+    }
   }
+  window.__downloadBatchBackup = downloadBatchJson;
+  window.__restoreBatchBackup = restoreBatchJson;
 
   // --- Google Drive 備份、還原與刪除 (獨立批次電表清單) ---
   window.__getBatchRecords = () => getCleanRecords();
@@ -4390,7 +5164,10 @@
     if (state.layerGroup) state.layerGroup.clearLayers();
     state.records = [];
     state.activeFilters = {};
+    state.photoStatusFilter = "all";
     updateFilterStatusUI(0);
+    updatePhotoFilterUI();
+    updateBatchPhotoStorageStat();
     localStorage.removeItem("tp_batch_meter_bookmarks_v1");
     // 同步清空批次相片資料庫，徹底杜絕幽靈相片殘留
     if (window.BatchPhotoDB) {
@@ -4402,7 +5179,10 @@
   }
 
   // 綁定所有使用者介面事件
+  let _eventsBound = false;
   function bindEvents() {
+    if (_eventsBound) return;
+    _eventsBound = true;
     document.addEventListener("v2-cadastre-open", () => setPanelOpen(false));
     document.addEventListener("v2-address-open", () => setPanelOpen(false));
     document.addEventListener("v2-inspection-open", () => setPanelOpen(false));
@@ -4496,12 +5276,22 @@
     controls.toggleLabelsBtn?.addEventListener("click", () => toggleBatchLabels());
 
     // 本機檔案備份與還原 (公司內網 / 手機互傳)
-    controls.downloadJsonBtn?.addEventListener("click", downloadBatchJson);
+    controls.downloadJsonBtn?.addEventListener("click", () => downloadBatchJson());
     controls.restoreJsonBtn?.addEventListener("click", () => controls.jsonFileInput?.click());
     controls.jsonFileInput?.addEventListener("change", (e) => {
       const file = e.target.files && e.target.files[0];
       if (file) restoreBatchJson(file);
       e.target.value = "";
+    });
+
+    // 拍照狀態快速篩選膠囊
+    controls.photoFilterRow?.addEventListener("click", (e) => {
+      const btn = e.target.closest?.(".batch-photo-filter-pill");
+      if (!btn) return;
+      const nextFilter = btn.dataset.photoFilter || "all";
+      state.photoStatusFilter = nextFilter;
+      updatePhotoFilterUI();
+      applyBatchCardVisibility();
     });
 
     // 專屬分享短網址 (訪客唯讀巡查模式)
@@ -4875,6 +5665,9 @@
         renderBatchList();
         updateSummaryBadges();
         updateFilterStatusUI(state.records.length);
+      } else {
+        updatePhotoFilterUI();
+        updateBatchPhotoStorageStat();
       }
     } catch (err) {
       console.error("restoreLocalCachedBatch error:", err);

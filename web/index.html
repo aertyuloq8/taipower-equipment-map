@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" href="icon-192.png">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
     <link rel="stylesheet" href="cadastre.css" />
-    <link rel="stylesheet" href="batch-meter.css?v=2.8.13" />
+    <link rel="stylesheet" href="batch-meter.css?v=2.8.14" />
     <script type="module" src="./src/utils/cdn.js"></script>
 
     <link rel="stylesheet" href="./src/styles/main.css" />
@@ -261,6 +261,10 @@
             <button id="v2CadastreDriveRestore" class="v2-bookmark-drive" type="button" style="background:#fff7ed;color:#c2410c;border:1px dashed #c2410c;border-radius:6px;min-height:28px;padding:4px 10px;font-size:12px;font-weight:800;cursor:pointer;">☁️ 從 Drive 還原</button>
             <button id="v2CadastreDriveDelete" class="v2-bookmark-drive" type="button" style="background:#fef2f2;color:#dc2626;border:1px dashed #dc2626;border-radius:6px;min-height:28px;padding:4px 10px;font-size:12px;font-weight:800;cursor:pointer;">🗑 刪除雲端備份</button>
           </div>
+          <div id="cadastreDriveProgress" class="v2-sync-progress" hidden style="padding:0 12px 6px;">
+            <div class="v2-sync-progress-bar"><div id="cadastreDriveProgressFill" class="v2-sync-progress-fill"></div></div>
+            <span id="cadastreDriveProgressText" class="v2-sync-progress-text"></span>
+          </div>
           <div id="v2CadastreBookmarks" class="v2-bookmark-list"></div>
         </div>
         <p class="v2-cadastre-disclaimer">地籍圖資僅供參考，實際權利範圍與登記資料應以主管機關正式文件為準。</p>
@@ -297,6 +301,10 @@
             <button id="v2AddressDriveUpload" class="v2-bookmark-drive" type="button" style="background:#fff7ed;color:#c2410c;border:1px dashed #c2410c;border-radius:6px;min-height:28px;padding:4px 10px;font-size:12px;font-weight:800;cursor:pointer;">☁️ 上傳到 Drive</button>
             <button id="v2AddressDriveRestore" class="v2-bookmark-drive" type="button" style="background:#fff7ed;color:#c2410c;border:1px dashed #c2410c;border-radius:6px;min-height:28px;padding:4px 10px;font-size:12px;font-weight:800;cursor:pointer;">☁️ 從 Drive 還原</button>
             <button id="v2AddressDriveDelete" class="v2-bookmark-drive" type="button" style="background:#fef2f2;color:#dc2626;border:1px dashed #dc2626;border-radius:6px;min-height:28px;padding:4px 10px;font-size:12px;font-weight:800;cursor:pointer;">🗑 刪除雲端備份</button>
+          </div>
+          <div id="addressDriveProgress" class="v2-sync-progress" hidden style="padding:0 12px 6px;">
+            <div class="v2-sync-progress-bar"><div id="addressDriveProgressFill" class="v2-sync-progress-fill"></div></div>
+            <span id="addressDriveProgressText" class="v2-sync-progress-text"></span>
           </div>
           <div id="v2AddressBookmarks" class="v2-bookmark-list"></div>
         </div>
@@ -397,6 +405,7 @@
                   <button type="button" class="batch-wm-mode-btn" data-wm-mode="off" aria-pressed="false">🚫 關閉</button>
                 </div>
               </div>
+              <div id="batchPhotoStorageStat" class="batch-photo-storage-stat">📷 本批照片用量：計算中…</div>
             </div>
           </details>
 
@@ -406,15 +415,20 @@
             <div class="panel-fold-body">
               <div class="folder-btn-group">
                 <button id="batchShareBtn" class="btn-action btn-share-link" type="button" title="一鍵產生專屬分享短網址，他人可點擊看資料、導航與標記隱藏，但無法刪除母檔">🔗 分享連結</button>
-                <button id="batchDownloadJsonBtn" class="btn-action btn-export-zip" type="button" title="下載本機備份檔 (免登入、公司內網最佳)">💾 下載備份檔</button>
-                <button id="batchRestoreJsonBtn" class="btn-action btn-add-folder" type="button" title="讀取本機備份檔 (免登入)">📂 讀取備份檔</button>
-                <input type="file" id="batchJsonFileInput" accept=".json" style="display:none;" />
+                <button id="batchDownloadJsonBtn" class="btn-action btn-export-zip" type="button" title="下載本機備份檔 (支援含相片完整 ZIP 或純文字 JSON，免登入)">💾 下載備份檔</button>
+                <button id="batchRestoreJsonBtn" class="btn-action btn-add-folder" type="button" title="讀取本機備份檔 (.json 或 .zip 完整含照片備份)">📂 讀取備份檔</button>
+                <input type="file" id="batchJsonFileInput" accept=".json,.zip,application/zip" style="display:none;" />
               </div>
               <div class="folder-btn-group" style="margin-bottom:0;">
                 <button id="batchDriveUploadBtn" class="btn-action btn-drive" type="button" title="將批次資料上傳至個人 Google 雲端硬碟">☁️ 上傳雲端</button>
                 <button id="batchDriveRestoreBtn" class="btn-action btn-drive" type="button" title="從個人 Google 雲端硬碟還原批次資料">☁️ 雲端還原</button>
                 <button id="batchDriveDeleteBtn" class="btn-action btn-drive-delete" type="button" title="刪除個人 Google 雲端硬碟中的批次備份">🗑️ 刪除雲端</button>
               </div>
+              <div id="batchDriveProgress" class="v2-sync-progress" hidden style="margin-top:6px;">
+                <div class="v2-sync-progress-bar"><div id="batchDriveProgressFill" class="v2-sync-progress-fill"></div></div>
+                <span id="batchDriveProgressText" class="v2-sync-progress-text"></span>
+              </div>
+              <div id="batchDriveBackupSummary" class="batch-drive-backup-summary">最近批次雲端備份：尚未記錄</div>
             </div>
           </details>
 
@@ -443,6 +457,14 @@
             </div>
           </div>
 
+          <!-- 拍照狀態快速篩選膠囊 (抓漏拍 / 今日已拍專用) -->
+          <div id="batchPhotoFilterRow" class="batch-photo-filter-row" role="group" aria-label="拍照狀態快速篩選">
+            <button type="button" class="batch-photo-filter-pill is-active" data-photo-filter="all">全部 <span class="batch-pf-cnt" id="batchPfAll">0</span></button>
+            <button type="button" class="batch-photo-filter-pill" data-photo-filter="no_photo">未拍照 <span class="batch-pf-cnt" id="batchPfNo">0</span></button>
+            <button type="button" class="batch-photo-filter-pill" data-photo-filter="has_photo">已拍照 <span class="batch-pf-cnt" id="batchPfHas">0</span></button>
+            <button type="button" class="batch-photo-filter-pill" data-photo-filter="today_photo">今日已拍 <span class="batch-pf-cnt" id="batchPfToday">0</span></button>
+          </div>
+
           <!-- 篩選生效時顯示之狀態提示列 -->
           <div id="batchFilterActiveBar" style="display:none;align-items:center;justify-content:space-between;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:6px;padding:5px 8px;margin:3px 0 5px;font-size:11px;color:#065f46;">
             <span>🌪️ 篩選生效中：顯示 <strong id="batchFilterVisibleCount">0</strong> / <span id="batchFilterTotalCount">0</span> 筆</span>
@@ -452,7 +474,7 @@
           <div id="batchMeterList" class="v2-batch-list"></div>
         </div>
 
-        <p class="v2-cadastre-disclaimer" style="margin-top:auto;padding-top:6px;">定位結果依公部門電子門牌與台電圖資反推，僅供工作查對與巡檢導航參考。 · <span style="font-weight:700;color:#0f766e;">v2.8.13</span></p>
+        <p class="v2-cadastre-disclaimer" style="margin-top:auto;padding-top:6px;">定位結果依公部門電子門牌與台電圖資反推，僅供工作查對與巡檢導航參考。 · <span style="font-weight:700;color:#0f766e;">v2.8.14</span></p>
       </div>
     </section>
 
@@ -824,13 +846,13 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
 
         <script src="panel-mutex.js"></script>
-        <script type="module" src="./src/main.js?v=2.8.13"></script>
+        <script type="module" src="./src/main.js?v=2.8.14"></script>
     <script src="cadastre-config.js"></script>
     <script src="src/utils/app-db.js"></script>
     <script src="src/utils/bookmark-db.js?v=2.6.3"></script>
     <script src="cadastre.js"></script>
     <script src="address-search.js?v=2.6.13"></script>
-    <script src="batch-meter.js?v=2.8.13"></script>
+    <script src="batch-meter.js?v=2.8.14"></script>
     <script src="sync.js"></script>
     <script>
     /* 版本對帳：主程式 5 秒內沒開機（舊 JS 配新殼 / 載入失敗）就跳橫幅請重整，
