@@ -1616,6 +1616,9 @@
   body > :not(#batchA4PrintContainer) {
     display: none !important;
   }
+  .batch-export-scope-modal {
+    display: none !important;
+  }
   #batchA4PrintContainer {
     display: block !important;
     position: static !important;
@@ -1751,4 +1754,224 @@
   align-items: center;
   gap: 2px;
   line-height: 1.2;
+}
+
+/* --- 批次輸出範圍 / 拍照日期選擇視窗 --- */
+.batch-export-scope-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  background: rgba(15, 23, 42, 0.56);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+}
+.batch-export-scope-dialog {
+  width: min(460px, 100%);
+  max-height: calc(100dvh - 32px);
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+}
+.batch-export-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.batch-export-scope-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 800;
+  color: #0f172a;
+}
+.batch-export-scope-close {
+  border: none;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+  color: #64748b;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.batch-export-scope-close:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+.batch-export-scope-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.batch-export-scope-notice {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.batch-export-scope-option {
+  display: block;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.batch-export-scope-option.is-selected {
+  border-color: #0284c7;
+  background: #f0f9ff;
+}
+.batch-export-scope-option.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.batch-export-scope-radio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.batch-export-scope-radio-row input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #0284c7;
+  flex-shrink: 0;
+}
+.batch-export-scope-opt-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #0f172a;
+  flex: 1 1 auto;
+}
+.batch-export-scope-opt-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0369a1;
+  background: #e0f2fe;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.batch-export-date-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed #bae6fd;
+}
+.batch-export-date-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.batch-export-mini-btn {
+  background: #ffffff;
+  border: 1px solid #94a3b8;
+  border-radius: 6px;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.batch-export-mini-btn:hover {
+  background: #e0f2fe;
+  border-color: #0284c7;
+  color: #0369a1;
+}
+.batch-export-date-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.batch-export-date-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.batch-export-date-chip:hover {
+  border-color: #38bdf8;
+}
+.batch-export-date-chip input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #0284c7;
+  flex-shrink: 0;
+}
+.batch-export-date-main {
+  flex: 1 1 auto;
+  font-weight: 700;
+  color: #1e293b;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.batch-export-today-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #047857;
+  background: #d1fae5;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+.batch-export-date-stat {
+  font-size: 12px;
+  font-weight: 700;
+  color: #475569;
+  white-space: nowrap;
+}
+.batch-export-date-empty {
+  font-size: 12.5px;
+  color: #64748b;
+  padding: 6px 2px;
+}
+.batch-export-scope-hint {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: #475569;
+  line-height: 1.4;
+}
+.batch-export-scope-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.batch-export-scope-actions .v2-batch-btn-secondary,
+.batch-export-scope-actions .v2-batch-btn-primary {
+  min-height: 38px;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+.batch-export-scope-actions .v2-batch-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

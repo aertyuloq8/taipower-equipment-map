@@ -66,6 +66,37 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
+  // 取得本地今日日期鍵 YYYY-MM-DD（避免 UTC toISOString 凌晨時差誤判）
+  function getTodayLocalDateKey(baseDate = new Date()) {
+    const d = baseDate instanceof Date ? baseDate : new Date(baseDate);
+    if (Number.isNaN(d.getTime())) return getTodayLocalDateKey(new Date());
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  // 解析單張照片的本地拍攝日期鍵 YYYY-MM-DD（無法解析回傳 "unknown"）
+  function getBatchPhotoDateKey(photo) {
+    if (!photo) return "unknown";
+    const timeStr = String(photo.timeStr || photo.meta?.timeStr || "").trim();
+    const match = timeStr.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (match) {
+      const y = match[1];
+      const m = String(Number(match[2])).padStart(2, "0");
+      const day = String(Number(match[3])).padStart(2, "0");
+      if (Number(m) >= 1 && Number(m) <= 12 && Number(day) >= 1 && Number(day) <= 31) {
+        return `${y}-${m}-${day}`;
+      }
+    }
+    const ts = Number(photo.createdAt || photo.meta?.createdAt || 0);
+    if (Number.isFinite(ts) && ts > 0) {
+      const d = new Date(ts);
+      if (!Number.isNaN(d.getTime())) {
+        return getTodayLocalDateKey(d);
+      }
+    }
+    return "unknown";
+  }
+
   // 載入圖片轉為 HTMLImageElement
   function loadImage(fileOrBlob) {
     return new Promise((resolve, reject) => {
@@ -356,6 +387,8 @@
     resolveUid: resolveBatchPhotoUid,
     isPhotoClean: isBatchPhotoClean,
     renderPhotoVariant: renderBatchPhotoVariant,
+    getPhotoDateKey: getBatchPhotoDateKey,
+    getTodayDateKey: getTodayLocalDateKey,
 
     // 儲存照片 (相容舊版 "meter"/"scene" 並支援多張拍照自動編號；預設乾淨留底、輸出動態合成浮水印)
     async savePhoto(uid, custNo, type, fileOrBlob, meta = {}) {
@@ -3032,8 +3065,345 @@
   // --- 3. 方案 A：A4 橫式滿版 13x18cm (2) 巡查存證報告輸出 ---
   let _printBlobUrls = [];
 
-  function buildA4ReportPagesHtml(records, resolveImgSrcs) {
-    const todayStr = new Date().toLocaleDateString("zh-TW", { year: "numeric", month: "2-digit", day: "2-digit" });
+  function getTodayLocalDateKey(baseDate = new Date()) {
+    if (window.BatchPhotoDB?.getTodayDateKey) return window.BatchPhotoDB.getTodayDateKey(baseDate);
+    const d = baseDate instanceof Date ? baseDate : new Date(baseDate);
+    if (Number.isNaN(d.getTime())) return getTodayLocalDateKey(new Date());
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  function getBatchPhotoDateKey(photo) {
+    if (window.BatchPhotoDB?.getPhotoDateKey) return window.BatchPhotoDB.getPhotoDateKey(photo);
+    return "unknown";
+  }
+
+  function formatDateKeySlash(dateKey) {
+    if (!dateKey || dateKey === "unknown") return "";
+    return String(dateKey).replace(/-/g, "/");
+  }
+
+  function groupBatchPhotosByUid(allPhotos, validUids = null) {
+    const photosByUid = new Map();
+    const sorter = window.BatchPhotoDB?.sortPhotos || ((arr) => [...(arr || [])]);
+    const resolver = window.BatchPhotoDB?.resolveUid || ((p) => String(p?.uid || ""));
+    (allPhotos || []).forEach((p) => {
+      if (!p || !p.blob) return;
+      const pUid = resolver(p);
+      if (validUids && !validUids.has(pUid)) return;
+      if (!photosByUid.has(pUid)) photosByUid.set(pUid, []);
+      photosByUid.get(pUid).push(p);
+    });
+    photosByUid.forEach((arr, uid) => photosByUid.set(uid, sorter(arr)));
+    return photosByUid;
+  }
+
+  function collectBatchPhotoDateStats(records, photosByUid) {
+    const todayKey = getTodayLocalDateKey();
+    const groupMap = new Map();
+    let recordsWithPhotos = 0;
+    let totalPhotos = 0;
+
+    (records || []).forEach((r) => {
+      const list = (photosByUid.get(r.uid) || []).filter(p => p && p.blob);
+      if (!list.length) return;
+      recordsWithPhotos++;
+      totalPhotos += list.length;
+      const uidSeenDates = new Set();
+      list.forEach((p) => {
+        const dk = getBatchPhotoDateKey(p);
+        if (!groupMap.has(dk)) {
+          groupMap.set(dk, {
+            dateKey: dk,
+            label: dk === "unknown" ? "未知日期" : dk,
+            recordCount: 0,
+            photoCount: 0,
+            isToday: dk === todayKey
+          });
+        }
+        const entry = groupMap.get(dk);
+        entry.photoCount++;
+        if (!uidSeenDates.has(dk)) {
+          uidSeenDates.add(dk);
+          entry.recordCount++;
+        }
+      });
+    });
+
+    const dateGroups = Array.from(groupMap.values()).sort((a, b) => {
+      if (a.dateKey === "unknown") return 1;
+      if (b.dateKey === "unknown") return -1;
+      return b.dateKey.localeCompare(a.dateKey);
+    });
+
+    return {
+      dateGroups,
+      totalRecords: (records || []).length,
+      recordsWithPhotos,
+      totalPhotos,
+      todayKey,
+      hasToday: dateGroups.some(g => g.dateKey === todayKey)
+    };
+  }
+
+  function filterBatchExportData(records, photosByUid, scope) {
+    const mode = scope?.mode || "all";
+    const dateSet = scope?.dates instanceof Set
+      ? scope.dates
+      : new Set(Array.isArray(scope?.dates) ? scope.dates : []);
+    const filteredRecords = [];
+    const filteredPhotosByUid = new Map();
+    let totalPhotos = 0;
+    const sorter = window.BatchPhotoDB?.sortPhotos || ((arr) => [...(arr || [])]);
+
+    (records || []).forEach((r) => {
+      const rawList = sorter((photosByUid.get(r.uid) || []).filter(p => p && p.blob));
+      let keptPhotos = rawList;
+      if (mode === "dates") {
+        keptPhotos = rawList.filter(p => dateSet.has(getBatchPhotoDateKey(p)));
+        if (!keptPhotos.length) return;
+      } else if (mode === "with_photos") {
+        if (!keptPhotos.length) return;
+      }
+      filteredRecords.push(r);
+      filteredPhotosByUid.set(r.uid, keptPhotos);
+      totalPhotos += keptPhotos.length;
+    });
+
+    const selectedDates = Array.from(dateSet).sort((a, b) => {
+      if (a === "unknown") return 1;
+      if (b === "unknown") return -1;
+      return b.localeCompare(a);
+    });
+    const todaySlash = formatDateKeySlash(getTodayLocalDateKey());
+    let headerDatePrefix = "日期";
+    let headerDateLabel = todaySlash;
+    let scopeLabel = `全部清單（${filteredRecords.length} 戶 / ${totalPhotos} 張）`;
+
+    if (mode === "dates") {
+      if (selectedDates.length === 1 && selectedDates[0] !== "unknown") {
+        headerDatePrefix = "拍照日期";
+        headerDateLabel = formatDateKeySlash(selectedDates[0]);
+      }
+      const dateText = selectedDates.map(d => (d === "unknown" ? "未知日期" : d)).join("、") || "未選日期";
+      scopeLabel = `拍照日期 ${dateText}（${filteredRecords.length} 戶 / ${totalPhotos} 張）`;
+    } else if (mode === "with_photos") {
+      scopeLabel = `全部已拍照（${filteredRecords.length} 戶 / ${totalPhotos} 張）`;
+    }
+
+    return {
+      records: filteredRecords,
+      photosByUid: filteredPhotosByUid,
+      totalPhotos,
+      selectedDates,
+      headerDatePrefix,
+      headerDateLabel,
+      scopeLabel
+    };
+  }
+
+  function promptBatchExportScope(actionType, records, photosByUid) {
+    const stats = collectBatchPhotoDateStats(records, photosByUid);
+    const isZip = actionType === "zip";
+    const todayKey = stats.todayKey;
+
+    let defaultMode = "all";
+    const defaultDates = new Set();
+    let noticeHtml = "";
+
+    if (stats.hasToday) {
+      defaultMode = "dates";
+      defaultDates.add(todayKey);
+    } else if (stats.dateGroups.length > 0) {
+      defaultMode = "dates";
+      defaultDates.add(stats.dateGroups[0].dateKey);
+      noticeHtml = `<div class="batch-export-scope-notice">今日（${escapeHtml(todayKey)}）尚無拍照紀錄，已自動勾選最近拍照日 <strong>${escapeHtml(stats.dateGroups[0].label)}</strong></div>`;
+    } else {
+      defaultMode = "all";
+      noticeHtml = `<div class="batch-export-scope-notice">目前清單尚無任何拍照，將輸出完整清單（無拍照記錄）以供存查</div>`;
+    }
+
+    return new Promise((resolve) => {
+      let modal = document.getElementById("batchExportScopeModal");
+      if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "batchExportScopeModal";
+        modal.className = "batch-export-scope-modal no-print";
+        document.body.appendChild(modal);
+      }
+
+      const titleText = isZip ? "📦 選擇打包相片 ZIP 範圍" : "🖨️ 選擇 A4 巡查報告列印範圍";
+      const allLabelText = isZip
+        ? "全部照片＋完整清單報告（含未拍照頁）"
+        : "全部清單（含「無拍照記錄」頁）";
+
+      const dateChipsHtml = stats.dateGroups.length
+        ? stats.dateGroups.map((g) => {
+            const checked = defaultDates.has(g.dateKey) ? "checked" : "";
+            const todayBadge = g.isToday ? `<span class="batch-export-today-tag">今日</span>` : "";
+            return `
+              <label class="batch-export-date-chip">
+                <input type="checkbox" class="batch-export-date-chk" value="${escapeHtml(g.dateKey)}" ${checked} />
+                <span class="batch-export-date-main">${escapeHtml(g.label)}${todayBadge}</span>
+                <span class="batch-export-date-stat">${g.recordCount} 戶 / ${g.photoCount} 張</span>
+              </label>
+            `;
+          }).join("")
+        : `<div class="batch-export-date-empty">此清單目前尚未拍攝任何照片</div>`;
+
+      modal.innerHTML = `
+        <div class="batch-export-scope-dialog" role="dialog" aria-modal="true" aria-labelledby="batchExportScopeTitle">
+          <div class="batch-export-scope-head">
+            <h3 id="batchExportScopeTitle">${titleText}</h3>
+            <button type="button" class="batch-export-scope-close" id="batchScopeCloseBtn" aria-label="關閉">×</button>
+          </div>
+          <div class="batch-export-scope-body">
+            ${noticeHtml}
+            <label class="batch-export-scope-option ${defaultMode === "dates" ? "is-selected" : ""} ${stats.dateGroups.length === 0 ? "is-disabled" : ""}">
+              <div class="batch-export-scope-radio-row">
+                <input type="radio" name="batchExportScopeMode" value="dates" ${defaultMode === "dates" ? "checked" : ""} ${stats.dateGroups.length === 0 ? "disabled" : ""} />
+                <span class="batch-export-scope-opt-title">📅 依拍照日期篩選</span>
+                <span class="batch-export-scope-opt-badge" id="batchScopeDatesBadge"></span>
+              </div>
+              <div class="batch-export-date-panel" id="batchScopeDatePanel">
+                <div class="batch-export-date-shortcuts">
+                  ${stats.hasToday ? `<button type="button" class="batch-export-mini-btn" id="batchScopeOnlyTodayBtn">僅選今天 (${escapeHtml(todayKey)})</button>` : ""}
+                  <button type="button" class="batch-export-mini-btn" id="batchScopeSelectAllDatesBtn">全選日期</button>
+                  <button type="button" class="batch-export-mini-btn" id="batchScopeClearDatesBtn">清空</button>
+                </div>
+                <div class="batch-export-date-list">${dateChipsHtml}</div>
+                <div class="batch-export-scope-hint">※ 同一戶跨天補拍時，僅輸出所選日期的照片，避免重複列印</div>
+              </div>
+            </label>
+
+            <label class="batch-export-scope-option ${defaultMode === "with_photos" ? "is-selected" : ""} ${stats.recordsWithPhotos === 0 ? "is-disabled" : ""}">
+              <div class="batch-export-scope-radio-row">
+                <input type="radio" name="batchExportScopeMode" value="with_photos" ${defaultMode === "with_photos" ? "checked" : ""} ${stats.recordsWithPhotos === 0 ? "disabled" : ""} />
+                <span class="batch-export-scope-opt-title">📷 全部已拍照（排除無拍照）</span>
+                <span class="batch-export-scope-opt-badge">${stats.recordsWithPhotos} 戶 / ${stats.totalPhotos} 張</span>
+              </div>
+            </label>
+
+            <label class="batch-export-scope-option ${defaultMode === "all" ? "is-selected" : ""}">
+              <div class="batch-export-scope-radio-row">
+                <input type="radio" name="batchExportScopeMode" value="all" ${defaultMode === "all" ? "checked" : ""} />
+                <span class="batch-export-scope-opt-title">📋 ${allLabelText}</span>
+                <span class="batch-export-scope-opt-badge">${stats.totalRecords} 戶 / ${stats.totalPhotos} 張</span>
+              </div>
+            </label>
+          </div>
+          <div class="batch-export-scope-actions">
+            <button type="button" class="v2-batch-btn-secondary" id="batchScopeCancelBtn">取消</button>
+            <button type="button" class="v2-batch-btn-primary" id="batchScopeConfirmBtn"></button>
+          </div>
+        </div>
+      `;
+
+      const dateChks = Array.from(modal.querySelectorAll(".batch-export-date-chk"));
+      const modeRadios = Array.from(modal.querySelectorAll('input[name="batchExportScopeMode"]'));
+      const confirmBtn = modal.querySelector("#batchScopeConfirmBtn");
+      const cancelBtn = modal.querySelector("#batchScopeCancelBtn");
+      const closeBtn = modal.querySelector("#batchScopeCloseBtn");
+      const datesBadge = modal.querySelector("#batchScopeDatesBadge");
+      const datePanel = modal.querySelector("#batchScopeDatePanel");
+
+      const getCurrentScope = () => {
+        const checkedRadio = modeRadios.find(r => r.checked);
+        const mode = checkedRadio ? checkedRadio.value : "all";
+        const dates = dateChks.filter(c => c.checked).map(c => c.value);
+        return { mode, dates };
+      };
+
+      const refreshDialogUi = () => {
+        const scope = getCurrentScope();
+        modal.querySelectorAll(".batch-export-scope-option").forEach((opt) => {
+          const r = opt.querySelector('input[name="batchExportScopeMode"]');
+          opt.classList.toggle("is-selected", Boolean(r && r.checked));
+        });
+        if (datePanel) {
+          datePanel.style.display = scope.mode === "dates" && stats.dateGroups.length > 0 ? "block" : "none";
+        }
+        const datesPreview = filterBatchExportData(records, photosByUid, { mode: "dates", dates: scope.dates });
+        if (datesBadge) {
+          datesBadge.textContent = `${datesPreview.records.length} 戶 / ${datesPreview.totalPhotos} 張`;
+        }
+        const activePreview = filterBatchExportData(records, photosByUid, scope);
+        const recCount = activePreview.records.length;
+        const photoCount = activePreview.totalPhotos;
+        const canConfirm = isZip ? (recCount > 0 && photoCount > 0) : (recCount > 0);
+        confirmBtn.disabled = !canConfirm;
+        const actionLabel = isZip ? "📦 打包相片 ZIP" : "🖨️ 輸出 A4 報告";
+        confirmBtn.textContent = canConfirm
+          ? `${actionLabel}（${recCount} 戶 / ${photoCount} 張）`
+          : (scope.mode === "dates" ? "請先勾選至少 1 個拍照日期" : `${actionLabel}（0 筆）`);
+      };
+
+      let settled = false;
+      const cleanupAndResolve = (result) => {
+        if (settled) return;
+        settled = true;
+        document.removeEventListener("keydown", onKeyDown, true);
+        modal.style.display = "none";
+        resolve(result);
+      };
+
+      const onKeyDown = (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          cleanupAndResolve(null);
+        }
+      };
+
+      modeRadios.forEach(r => r.addEventListener("change", refreshDialogUi));
+      dateChks.forEach(chk => chk.addEventListener("change", () => {
+        const datesRadio = modeRadios.find(r => r.value === "dates");
+        if (datesRadio && !datesRadio.disabled) datesRadio.checked = true;
+        refreshDialogUi();
+      }));
+
+      modal.querySelector("#batchScopeOnlyTodayBtn")?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const datesRadio = modeRadios.find(r => r.value === "dates");
+        if (datesRadio && !datesRadio.disabled) datesRadio.checked = true;
+        dateChks.forEach(c => { c.checked = (c.value === todayKey); });
+        refreshDialogUi();
+      });
+
+      modal.querySelector("#batchScopeSelectAllDatesBtn")?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const datesRadio = modeRadios.find(r => r.value === "dates");
+        if (datesRadio && !datesRadio.disabled) datesRadio.checked = true;
+        dateChks.forEach(c => { c.checked = true; });
+        refreshDialogUi();
+      });
+
+      modal.querySelector("#batchScopeClearDatesBtn")?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dateChks.forEach(c => { c.checked = false; });
+        refreshDialogUi();
+      });
+
+      modal.onclick = (e) => {
+        if (e.target === modal) cleanupAndResolve(null);
+      };
+      cancelBtn.addEventListener("click", () => cleanupAndResolve(null));
+      closeBtn.addEventListener("click", () => cleanupAndResolve(null));
+      confirmBtn.addEventListener("click", () => cleanupAndResolve(getCurrentScope()));
+      document.addEventListener("keydown", onKeyDown, true);
+
+      refreshDialogUi();
+      modal.style.display = "flex";
+    });
+  }
+
+  function buildA4ReportPagesHtml(records, resolveImgSrcs, options = {}) {
+    const headerDatePrefix = options.headerDatePrefix || "日期";
+    const todayStr = options.headerDateLabel || formatDateKeySlash(getTodayLocalDateKey());
     const pages = [];
     records.forEach((r) => {
       const resolved = resolveImgSrcs(r);
@@ -3115,7 +3485,7 @@
               </div>
             </div>
             <div style="text-align: right; font-size: 10pt; color: #475569;">
-              <div>日期：<strong>${todayStr}</strong></div>
+              <div>${escapeHtml(headerDatePrefix)}：<strong>${escapeHtml(todayStr)}</strong></div>
               <div style="font-size: 9pt; color: #64748b; margin-top: 1mm;">第 ${globalIdx + 1} 頁 / 共 ${totalPages} 頁</div>
             </div>
           </div>
@@ -3157,31 +3527,43 @@
     }
   }
 
-  async function openA4PrintReport() {
+  async function openA4PrintReport(scopeOverride = null) {
     if (!state.records.length) {
       showToast("目前沒有批次電表可產出報告！", "dup");
       return;
     }
 
-    showToast(
-      state.a4AutoRotate
-        ? "🖨️ 正在整理相片並依格位智慧轉向放大排版..."
-        : "🖨️ 正在整合相片與排版 A4 橫式報告...",
-      "dup"
-    );
-    _printBlobUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch {} });
-    _printBlobUrls = [];
-
     let allPhotos = [];
     if (window.BatchPhotoDB) {
       try { allPhotos = await window.BatchPhotoDB.getAllPhotos(); } catch {}
     }
-    const photosByUid = new Map();
-    allPhotos.forEach(p => {
-      const pUid = window.BatchPhotoDB.resolveUid(p);
-      if (!photosByUid.has(pUid)) photosByUid.set(pUid, []);
-      photosByUid.get(pUid).push(p);
-    });
+    const photosByUid = groupBatchPhotosByUid(allPhotos);
+
+    const hasExplicitScope = Boolean(
+      scopeOverride &&
+      typeof scopeOverride === "object" &&
+      typeof scopeOverride.mode === "string" &&
+      !(typeof Event !== "undefined" && scopeOverride instanceof Event)
+    );
+    const scope = hasExplicitScope
+      ? scopeOverride
+      : await promptBatchExportScope("a4", state.records, photosByUid);
+    if (!scope) return;
+
+    const filtered = filterBatchExportData(state.records, photosByUid, scope);
+    if (!filtered.records.length) {
+      showToast("所選範圍沒有符合的電表或照片可列印！", "dup");
+      return;
+    }
+
+    showToast(
+      state.a4AutoRotate
+        ? `🖨️ 正在整理 ${filtered.scopeLabel} 並依格位智慧轉向放大排版...`
+        : `🖨️ 正在整合 ${filtered.scopeLabel} 排版 A4 橫式報告...`,
+      "dup"
+    );
+    _printBlobUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch {} });
+    _printBlobUrls = [];
 
     let printContainer = document.getElementById("batchA4PrintContainer");
     if (!printContainer) {
@@ -3191,8 +3573,8 @@
     }
 
     const resolvedUrls = new Map();
-    await Promise.all(state.records.map(async (r) => {
-      const recPhotos = window.BatchPhotoDB.sortPhotos(photosByUid.get(r.uid) || []).filter(p => p && p.blob);
+    await Promise.all(filtered.records.map(async (r) => {
+      const recPhotos = filtered.photosByUid.get(r.uid) || [];
       const urls = [];
       for (let i = 0; i < recPhotos.length; i += 2) {
         const chunk = recPhotos.slice(i, i + 2);
@@ -3219,7 +3601,10 @@
       resolvedUrls.set(r.uid, urls);
     }));
 
-    const pagesHtml = buildA4ReportPagesHtml(state.records, (r) => resolvedUrls.get(r.uid) || []);
+    const pagesHtml = buildA4ReportPagesHtml(filtered.records, (r) => resolvedUrls.get(r.uid) || [], {
+      headerDatePrefix: filtered.headerDatePrefix,
+      headerDateLabel: filtered.headerDateLabel
+    });
 
     printContainer.innerHTML = pagesHtml;
 
@@ -3238,7 +3623,7 @@
   }
 
   // --- 4. 方案 B：整批打包下載相片 ZIP 與離線 HTML 報告 ---
-  async function exportAllPhotosZip() {
+  async function exportAllPhotosZip(scopeOverride = null) {
     if (!state.records.length) {
       showToast("目前沒有批次電表可打包！", "dup");
       return;
@@ -3259,28 +3644,40 @@
         return;
       }
 
-      // 自動清理 IndexedDB 歷史殘留的孤兒幽靈相片
+      // 自動清理 IndexedDB 歷史殘留的孤兒幽靈相片（必須比對全部清單 validUids，避免誤刪其他日期照片）
       if (allPhotos.length > relevantPhotos.length) {
         allPhotos.filter(p => !validUids.has(window.BatchPhotoDB.resolveUid(p))).forEach(p => {
           try { window.BatchPhotoDB.deletePhoto(window.BatchPhotoDB.resolveUid(p), p.id); } catch {}
         });
       }
 
-      showToast(`📦 正在打包 ${relevantPhotos.length} 張存證照片與 A4 離線報告...`, "dup");
+      const allPhotosByUid = groupBatchPhotosByUid(relevantPhotos, validUids);
+      const hasExplicitScope = Boolean(
+        scopeOverride &&
+        typeof scopeOverride === "object" &&
+        typeof scopeOverride.mode === "string" &&
+        !(typeof Event !== "undefined" && scopeOverride instanceof Event)
+      );
+      const scope = hasExplicitScope
+        ? scopeOverride
+        : await promptBatchExportScope("zip", state.records, allPhotosByUid);
+      if (!scope) return;
+
+      const filtered = filterBatchExportData(state.records, allPhotosByUid, scope);
+      if (!filtered.totalPhotos) {
+        showToast("所選日期沒有任何相片可打包！", "dup");
+        return;
+      }
+
+      showToast(`📦 正在打包 ${filtered.scopeLabel} 與 A4 離線報告...`, "dup");
       const zip = new JSZip();
       const photosFolder = zip.folder("photos");
-      const photosByUid = new Map();
-      relevantPhotos.forEach(p => {
-        const pUid = window.BatchPhotoDB.resolveUid(p);
-        if (!photosByUid.has(pUid)) photosByUid.set(pUid, []);
-        photosByUid.get(pUid).push(p);
-      });
-      photosByUid.forEach((arr, k) => photosByUid.set(k, window.BatchPhotoDB.sortPhotos(arr)));
+      const photosByUid = filtered.photosByUid;
 
       const photoCsvRows = [["序號", "電號", "地址", "圖號座標", "桿名", "照片類別", "照片檔名", "拍攝時間"]];
       const archivedFileMap = new Map();
 
-      for (const record of state.records) {
+      for (const record of filtered.records) {
         const list = photosByUid.get(record.uid) || [];
         if (!list.length) continue;
         const seq = record.seqNo || "";
@@ -3309,15 +3706,26 @@
         archivedFileMap.set(record.uid, srcUrls);
       }
 
-      const offlineHtml = generateOfflineHtmlReport(state.records, archivedFileMap);
+      const offlineHtml = generateOfflineHtmlReport(filtered.records, archivedFileMap, {
+        headerDatePrefix: filtered.headerDatePrefix,
+        headerDateLabel: filtered.headerDateLabel,
+        scopeLabel: filtered.scopeLabel
+      });
       zip.file("現場拍照存證報告.html", offlineHtml, { compression: "DEFLATE", compressionOptions: { level: 6 } });
 
       const csvContent = "\uFEFF" + photoCsvRows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
       zip.file("現場相片明細清單.csv", csvContent, { compression: "DEFLATE", compressionOptions: { level: 6 } });
 
       const zipBlob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
-      const dateStr = new Date().toISOString().slice(0, 10);
-      const downloadName = `現場拍照存證_${dateStr}_共${relevantPhotos.length}張.zip`;
+      const todayKey = getTodayLocalDateKey();
+      let downloadName = `現場拍照存證_${todayKey}_共${filtered.totalPhotos}張.zip`;
+      if (scope.mode === "dates") {
+        if (filtered.selectedDates.length === 1 && filtered.selectedDates[0] !== "unknown") {
+          downloadName = `現場拍照存證_${filtered.selectedDates[0]}_共${filtered.totalPhotos}張.zip`;
+        } else if (filtered.selectedDates.length > 1) {
+          downloadName = `現場拍照存證_${todayKey}_篩選${filtered.selectedDates.length}日_共${filtered.totalPhotos}張.zip`;
+        }
+      }
       
       const zipUrl = URL.createObjectURL(zipBlob);
       const a = document.createElement("a");
@@ -3325,20 +3733,23 @@
       a.download = downloadName;
       a.click();
       setTimeout(() => URL.revokeObjectURL(zipUrl), 60000);
-      showToast(`✅ ZIP 壓縮檔打包完成（共 ${relevantPhotos.length} 張照片）！`);
+      showToast(`✅ ZIP 壓縮檔打包完成（${filtered.scopeLabel}）！`);
     } catch (e) {
       console.error("ZIP 打包失敗：", e);
       showToast("ZIP 打包失敗：" + e.message, "error");
     }
   }
 
-  function generateOfflineHtmlReport(records, archivedFileMap) {
+  function generateOfflineHtmlReport(records, archivedFileMap, options = {}) {
     const pagesHtml = buildA4ReportPagesHtml(records, (r) => {
       if (archivedFileMap instanceof Map) {
         return archivedFileMap.get(r.uid) || [];
       }
       return [];
-    });
+    }, options);
+    const scopeTagHtml = options.scopeLabel
+      ? `<span class="offline-scope-tag">📅 範圍：${escapeHtml(options.scopeLabel)}</span>`
+      : "";
 
     return `<!DOCTYPE html>
 <html lang="zh-TW">
@@ -3532,6 +3943,15 @@
       color: #94a3b8;
       font-weight: 600;
     }
+    .offline-scope-tag {
+      background: #e0f2fe;
+      color: #0369a1;
+      border: 1px solid #bae6fd;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 700;
+    }
     @media print {
       body {
         background: #ffffff !important;
@@ -3571,6 +3991,7 @@
 </head>
 <body>
   <div class="no-print">
+    ${scopeTagHtml}
     <label class="offline-rotate-toggle ${state.a4AutoRotate ? 'is-checked' : ''}" id="offlineRotateLabel" title="自動依格位方向轉向放大：雙照時橫拍轉直、單照時直拍轉橫">
       <input type="checkbox" id="offlineAutoRotateChk" ${state.a4AutoRotate ? 'checked' : ''} />
       <span class="offline-rotate-switch" aria-hidden="true"></span>
