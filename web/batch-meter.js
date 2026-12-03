@@ -2901,15 +2901,13 @@
         <div class="v2-batch-item ${r.inspected ? 'is-inspected' : ''}" data-meter-idx="${idx}" data-meter-uid="${r.uid}" ${isHidden ? 'style="display:none;"' : ""}>
           <div class="v2-batch-item-title">
             <span class="v2-batch-item-title-text">
-              #${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
-              ${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}
+              ${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}#${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
             </span>
             <div class="v2-batch-compact-actions">
               ${!state.isReadOnlyShare ? `
                 <button type="button" class="batch-compact-act-btn is-photo ${photoCnt > 0 ? 'has-photos' : ''}" data-compact-photo-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto?.('${escapeHtml(r.uid)}');" title="拍照存證">📷${photoCnt > 0 ? photoCnt : ''}</button>
               ` : ""}
-              <button type="button" class="batch-compact-act-btn is-inspect ${r.inspected ? 'is-done' : ''}" data-compact-inspect-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchInspected?.('${escapeHtml(r.uid)}');" title="${r.inspected ? '取消已跑' : '標記已跑'}">${r.inspected ? '✓' : '○'}</button>
-              <button type="button" class="batch-compact-act-btn is-expand" data-compact-expand-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchCardExpand?.('${escapeHtml(r.uid)}');" title="展開此戶完整資料與按鈕">▾</button>
+              <button type="button" class="batch-compact-act-btn is-expand" data-compact-expand-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchCardExpand?.('${escapeHtml(r.uid)}');" title="展開此戶完整資料與已跑操作">▾</button>
             </div>
             <div class="v2-batch-item-badges">
               ${sharedBadge}
@@ -6974,12 +6972,6 @@
       btn.textContent = record.inspected ? "✓ 已跑 (點擊復原)" : "👁️ 標記已跑";
       btn.title = record.inspected ? "點擊取消已跑並恢復顯示" : "標記此點已巡檢並隱藏";
     }
-    const compactBtn = card.querySelector(".batch-compact-act-btn.is-inspect");
-    if (compactBtn) {
-      compactBtn.classList.toggle("is-done", record.inspected);
-      compactBtn.textContent = record.inspected ? "✓" : "○";
-      compactBtn.title = record.inspected ? "取消已跑" : "標記已跑";
-    }
 
     const titleSpan = card.querySelector(".v2-batch-item-title > span");
     if (titleSpan) {
@@ -6988,7 +6980,7 @@
         const span = document.createElement("span");
         span.className = "v2-batch-badge-inspected";
         span.textContent = "✓ 已跑";
-        titleSpan.appendChild(span);
+        titleSpan.prepend(span);
       } else if (!record.inspected && badge) {
         badge.remove();
       }
