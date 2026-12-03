@@ -4684,6 +4684,8 @@
       layoutMode: options.layoutMode || "auto",
       paperOrientation: "landscape",
       includeCover: false,
+      startPageOffset: 1,
+      pageNumMode: "full",
       autoRotate: Boolean(state.a4AutoRotate),
       filterDate: "all",
       filterKeyword: ""
@@ -5405,6 +5407,13 @@
         page-break-after: avoid !important;
         break-after: avoid !important;
       }
+      body.print-cover-only .batch-a4-page:not(.batch-a4-cover-page) {
+        display: none !important;
+      }
+      body.print-cover-only .batch-a4-cover-page.is-last-cover {
+        page-break-after: avoid !important;
+        break-after: avoid !important;
+      }
       .batch-a4-photo-img {
         cursor: default !important;
       }
@@ -5441,6 +5450,7 @@
               <span>排序</span>
               <select id="offlineSortSelect">
                 <option value="seq" ${options.sortBy === "seq" || !options.sortBy ? "selected" : ""}>清單原編號</option>
+                <option value="date_seq" ${options.sortBy === "date_seq" ? "selected" : ""}>依拍照日期＋編號 (續印總表推)</option>
                 <option value="photo_asc" ${options.sortBy === "photo_asc" ? "selected" : ""}>先拍先印</option>
                 <option value="photo_desc" ${options.sortBy === "photo_desc" ? "selected" : ""}>後拍先印</option>
                 <option value="custNo" ${options.sortBy === "custNo" ? "selected" : ""}>依電號</option>
@@ -5460,6 +5470,18 @@
               <select id="offlineOrientationSelect">
                 <option value="landscape" selected>A4 橫式</option>
                 <option value="portrait">A4 直式</option>
+              </select>
+            </label>
+            <label class="offline-input-chip" title="本文第一頁的起始頁碼（隔日續印時填接續頁碼，例如昨日印完70頁今天填71）">
+              <span>頁碼起算</span>
+              <input type="number" id="offlineStartPageInput" min="1" max="9999" value="1" style="width:52px;" />
+            </label>
+            <label class="offline-select-chip" title="頁碼顯示格式（跨天續印推薦選「僅印 第 X 頁」）">
+              <span>頁碼</span>
+              <select id="offlinePageNumModeSelect">
+                <option value="full" selected>第 X 頁 / 共 Y 頁</option>
+                <option value="simple">僅印 第 X 頁 (續印推)</option>
+                <option value="hide">不印頁碼</option>
               </select>
             </label>
           </div>
@@ -5484,6 +5506,7 @@
             <button type="button" class="offline-tool-btn is-warn" id="offlineRestoreHiddenBtn" hidden>👁️ 還原略過 (0)</button>
             <button type="button" class="offline-tool-btn" id="offlineResetBtn" title="回復為匯出時的初始順序與排版">↩️ 回復預設</button>
             <button type="button" class="offline-tool-btn is-save" id="offlineSaveHtmlBtn" title="將目前順序、旋轉、備註與排版存成新的 HTML">💾 另存已排版.html</button>
+            <button type="button" class="offline-tool-btn is-save" id="offlinePrintCoverOnlyBtn" hidden title="只列印彙整目錄總表封面（不重印後方已印好的照片頁）">🖨️ 僅印總表</button>
             <button type="button" class="print-btn" onclick="window.print()">🖨️ 一鍵列印 / PDF</button>
           </div>
         </div>
@@ -5563,6 +5586,9 @@
         s.layoutMode = s.layoutMode || "auto";
         s.paperOrientation = s.paperOrientation === "portrait" ? "portrait" : "landscape";
         s.includeCover = Boolean(s.includeCover);
+        const rawOffset = parseInt(s.startPageOffset, 10);
+        s.startPageOffset = (Number.isFinite(rawOffset) && rawOffset >= 1) ? rawOffset : 1;
+        s.pageNumMode = (s.pageNumMode === "simple" || s.pageNumMode === "hide") ? s.pageNumMode : "full";
         s.autoRotate = Boolean(s.autoRotate);
         s.filterDate = s.filterDate || "all";
         s.filterKeyword = s.filterKeyword || "";
@@ -5583,6 +5609,8 @@
       const sortSel = document.getElementById("offlineSortSelect");
       const layoutSel = document.getElementById("offlineLayoutSelect");
       const orientSel = document.getElementById("offlineOrientationSelect");
+      const startPageInput = document.getElementById("offlineStartPageInput");
+      const pageNumModeSel = document.getElementById("offlinePageNumModeSelect");
       const titleInput = document.getElementById("offlineTitleInput");
       const inspectorInput = document.getElementById("offlineInspectorInput");
       const coverChk = document.getElementById("offlineCoverChk");
@@ -5590,6 +5618,7 @@
       const restoreBtn = document.getElementById("offlineRestoreHiddenBtn");
       const resetBtn = document.getElementById("offlineResetBtn");
       const saveHtmlBtn = document.getElementById("offlineSaveHtmlBtn");
+      const printCoverOnlyBtn = document.getElementById("offlinePrintCoverOnlyBtn");
       const chk = document.getElementById("offlineAutoRotateChk");
       const lbl = document.getElementById("offlineRotateLabel");
 
@@ -5703,7 +5732,20 @@
 
       function sortOfflineRecords(records, sortBy) {
         const arr = [...(records || [])];
-        if (sortBy === "photo_asc" || sortBy === "photo_desc") {
+        if (sortBy === "date_seq") {
+          const getDateKey = (rec) => {
+            const keys = (rec.photos || [])
+              .filter(p => !p.hidden && p.dateKey && p.dateKey !== "unknown")
+              .map(p => String(p.dateKey))
+              .sort();
+            return keys.length ? keys[0] : "9999-99-99";
+          };
+          arr.sort((a, b) => {
+            const da = getDateKey(a), db = getDateKey(b);
+            if (da !== db) return da.localeCompare(db);
+            return (Number(a.seqNo) || a.origIdx) - (Number(b.seqNo) || b.origIdx);
+          });
+        } else if (sortBy === "photo_asc" || sortBy === "photo_desc") {
           const getTime = (rec) => {
             const times = (rec.photos || []).filter(p => !p.hidden).map(p => Number(p.createdAt) || 0).filter(t => t > 0);
             if (!times.length) return null;
@@ -5887,7 +5929,9 @@
         const inspector = String(docState.inspectorName || "").trim();
         const mainTitle = customTitle ? \`\${customTitle} — 彙整目錄總表\` : "現場拍照 — 彙整目錄總表";
         const inspectorSpan = inspector ? \`<span>巡查人員：<strong>\${esc(inspector)}</strong></span>\` : "";
+        const hidePageNums = docState.pageNumMode === "hide";
         return summaryPageChunks.map((slice, cIdx) => {
+          const isLastCover = cIdx === coverPageCount - 1;
           const rowsHtml = slice.map(row => \`
             <tr class="batch-a4-cover-row" data-jump-uid="\${esc(row.rec.uid)}">
               <td style="text-align:center;font-weight:700;">#\${esc(row.rec.seqNo)}</td>
@@ -5896,11 +5940,11 @@
               <td>\${esc(row.rec.code)}\${row.rec.pole ? " (" + esc(row.rec.pole) + ")" : ""}</td>
               <td style="text-align:center;">\${row.photoCount} 張</td>
               <td>\${esc(row.dateSummary)}</td>
-              <td style="text-align:center;font-weight:700;color:#0f766e;">\${esc(row.pageRangeText)}</td>
+              \${hidePageNums ? "" : \`<td style="text-align:center;font-weight:700;color:#0f766e;">\${esc(row.pageRangeText)}</td>\`}
             </tr>
           \`).join("");
           return \`
-            <div class="batch-a4-page batch-a4-cover-page">
+            <div class="batch-a4-page batch-a4-cover-page \${isLastCover ? 'is-last-cover' : ''}">
               <div class="batch-a4-header">
                 <div>
                   <div class="batch-a4-title">\${esc(mainTitle)}</div>
@@ -5921,11 +5965,11 @@
                     <tr>
                       <th style="width:6%;text-align:center;">序號</th>
                       <th style="width:14%;">電號</th>
-                      <th style="width:36%;">用電地址</th>
+                      <th style="width:\${hidePageNums ? '45%' : '36%'};">用電地址</th>
                       <th style="width:19%;">圖號 / 桿名</th>
                       <th style="width:6%;text-align:center;">張數</th>
                       <th style="width:10%;">拍攝日期</th>
-                      <th style="width:9%;text-align:center;">頁碼</th>
+                      \${hidePageNums ? "" : '<th style="width:9%;text-align:center;">頁碼</th>'}
                     </tr>
                   </thead>
                   <tbody>\${rowsHtml}</tbody>
@@ -5955,13 +5999,16 @@
             \`;
           }
           if (!info) return "";
+          const badgeText = docState.pageNumMode === "hide"
+            ? \`\${info.photoCount}張\`
+            : \`\${info.photoCount}張 · P\${info.startPage}\`;
           return \`
-            <button type="button" class="offline-toc-item" data-toc-uid="\${esc(rec.uid)}" title="跳轉至第 \${esc(info.pageRangeText)}">
+            <button type="button" class="offline-toc-item" data-toc-uid="\${esc(rec.uid)}" title="跳轉至\${docState.pageNumMode === "hide" ? "#" + esc(rec.seqNo) : esc(info.pageRangeText)}">
               <div class="offline-toc-item-main">
                 <div class="offline-toc-item-title">#\${esc(rec.seqNo)} · \${esc(rec.formattedCustNo)}</div>
                 <div class="offline-toc-item-sub">\${esc(rec.addr)}</div>
               </div>
-              <span class="offline-toc-badge">\${info.photoCount}張 · P\${info.startPage}</span>
+              <span class="offline-toc-badge">\${badgeText}</span>
             </button>
           \`;
         }).join("");
@@ -5971,6 +6018,10 @@
         if (sortSel) sortSel.value = docState.sortBy || "seq";
         if (layoutSel) layoutSel.value = docState.layoutMode || "auto";
         if (orientSel) orientSel.value = docState.paperOrientation || "landscape";
+        if (startPageInput && document.activeElement !== startPageInput) {
+          startPageInput.value = String(Math.max(1, parseInt(docState.startPageOffset, 10) || 1));
+        }
+        if (pageNumModeSel) pageNumModeSel.value = docState.pageNumMode || "full";
         if (titleInput && titleInput.value !== (docState.reportTitle || "")) {
           titleInput.value = docState.reportTitle || "";
         }
@@ -6024,13 +6075,17 @@
           ? paginateCoverBlocks(activeRecordBlocks, docState.paperOrientation === "portrait")
           : [];
         const coverPageCount = coverChunks.length;
+        if (printCoverOnlyBtn) {
+          printCoverOnlyBtn.hidden = !(docState.includeCover && coverPageCount > 0);
+        }
 
+        const basePageNo = Math.max(1, parseInt(docState.startPageOffset, 10) || 1);
         const summaryRows = [];
         const summaryByUid = new Map();
         let totalVisiblePhotosCount = 0;
         let contentCursor = 0;
         activeRecordBlocks.forEach((block) => {
-          const startPage = contentCursor + 1;
+          const startPage = basePageNo + contentCursor;
           const pageSpan = block.chunks.length;
           const endPage = startPage + pageSpan - 1;
           const pageRangeText = startPage === endPage ? \`第 \${startPage} 頁\` : \`第 \${startPage}~\${endPage} 頁\`;
@@ -6085,6 +6140,7 @@
         const inspector = String(docState.inspectorName || "").trim();
         const summaryPageChunks = coverChunks.map(c => c.map(b => summaryByUid.get(b.rec.uid)).filter(Boolean));
         const coverHtml = renderCoverPagesHtml(summaryPageChunks, summaryRows.length, totalVisiblePhotosCount);
+        const lastPageNo = basePageNo + contentTotalPages - 1;
 
         const bodyHtml = contentPages.map((item, globalIdx) => {
           const { rec, chunk, subIdx, totalSub, totalPhotos, visTotal, visIndexMap } = item;
@@ -6113,7 +6169,15 @@
           const inspectorMeta = inspector
             ? \`<span>巡查人員：<strong>\${esc(inspector)}</strong></span>\`
             : "";
-          const pageNo = globalIdx + 1;
+          const pageNo = basePageNo + globalIdx;
+          const pageNumText = docState.pageNumMode === "hide"
+            ? ""
+            : (docState.pageNumMode === "simple"
+              ? \`第 \${pageNo} 頁\`
+              : \`第 \${pageNo} 頁 / 共 \${lastPageNo} 頁\`);
+          const pageNumHtml = pageNumText
+            ? \`<div class="offline-page-num-label" style="font-size:9pt;color:#64748b;margin-top:0.8mm;">\${pageNumText}</div>\`
+            : "";
           return \`
             <div class="batch-a4-page" data-uid="\${esc(rec.uid)}">
               <div class="batch-a4-header">
@@ -6129,7 +6193,7 @@
                 </div>
                 <div style="text-align:right;font-size:9.5pt;color:#475569;flex-shrink:0;">
                   <div>\${esc(docState.headerDatePrefix)}：<strong>\${esc(docState.headerDateLabel)}</strong></div>
-                  <div style="font-size:9pt;color:#64748b;margin-top:0.8mm;">第 \${pageNo} 頁 / 共 \${contentTotalPages} 頁</div>
+                  \${pageNumHtml}
                   <button type="button" class="offline-skip-rec-btn no-print" data-act="hideRec" data-uid="\${esc(rec.uid)}" title="暫時略過此戶所有頁面">✕ 略過此戶</button>
                 </div>
               </div>
@@ -6264,6 +6328,8 @@
         if (nm) nm.setAttribute("hidden", "");
         const tst = clone.querySelector("#offlineToast");
         if (tst) tst.setAttribute("hidden", "");
+        const cloneBody = clone.querySelector("body");
+        if (cloneBody) cloneBody.classList.remove("print-cover-only");
 
         const htmlStr = "<!DOCTYPE html>\\n" + clone.outerHTML;
         const blob = new Blob([htmlStr], { type: "text/html;charset=utf-8" });
@@ -6374,6 +6440,26 @@
       orientSel?.addEventListener("change", () => {
         docState.paperOrientation = orientSel.value === "portrait" ? "portrait" : "landscape";
         renderOfflineReport();
+      });
+      startPageInput?.addEventListener("input", () => {
+        const val = parseInt(startPageInput.value, 10);
+        docState.startPageOffset = (Number.isFinite(val) && val >= 1) ? val : 1;
+        renderOfflineReport();
+      });
+      pageNumModeSel?.addEventListener("change", () => {
+        docState.pageNumMode = pageNumModeSel.value || "full";
+        renderOfflineReport();
+      });
+      printCoverOnlyBtn?.addEventListener("click", () => {
+        if (!docState.includeCover) return;
+        document.body.classList.add("print-cover-only");
+        const cleanup = () => document.body.classList.remove("print-cover-only");
+        window.addEventListener("afterprint", cleanup, { once: true });
+        try {
+          window.print();
+        } finally {
+          setTimeout(cleanup, 1200);
+        }
       });
       titleInput?.addEventListener("input", () => {
         docState.reportTitle = titleInput.value || "";
