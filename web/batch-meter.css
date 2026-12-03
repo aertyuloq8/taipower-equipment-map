@@ -1259,8 +1259,24 @@
   border: 1px dashed #cbd5e1;
   box-sizing: border-box;
 }
-.batch-photo-add-btn {
+.batch-photo-btn-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
   width: 100%;
+}
+.batch-photo-add-btn {
+  flex: 1.5;
+  width: auto;
+  min-width: 0;
+}
+.batch-photo-gallery-btn {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  background: #f8fafc;
+  color: #0f766e;
+  border-color: #99f6e4;
 }
 .batch-photo-thumbs-grid {
   display: grid;
@@ -1289,7 +1305,17 @@
   position: relative;
   z-index: 2;
 }
-.batch-photo-lightbox-nav-btn {
+#batchPhotoLightboxModal button {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: transform 0.12s ease, background-color 0.15s ease, filter 0.12s ease, border-color 0.15s ease;
+}
+#batchPhotoLightboxModal button:active:not(:disabled) {
+  transform: scale(0.93);
+  filter: brightness(1.22);
+}
+#batchPhotoLightboxModal button.batch-photo-lightbox-nav-btn,
+#batchPhotoLightboxModal button.batch-photo-lightbox-nav-btn:hover {
   padding: 6px 14px;
   background: #1e293b;
   color: #fff;
@@ -1299,8 +1325,10 @@
   font-weight: 700;
   cursor: pointer;
 }
-.batch-photo-lightbox-nav-btn:hover {
-  background: #334155;
+@media (hover: hover) and (pointer: fine) {
+  #batchPhotoLightboxModal button.batch-photo-lightbox-nav-btn:hover:not(:disabled) {
+    background: #334155;
+  }
 }
 .batch-photo-lightbox-counter {
   color: #e2e8f0;
@@ -1416,7 +1444,8 @@
   position: relative;
   z-index: 2;
 }
-.batch-photo-lightbox-zoom-btn {
+#batchPhotoLightboxModal button.batch-photo-lightbox-zoom-btn,
+#batchPhotoLightboxModal button.batch-photo-lightbox-zoom-btn:hover {
   padding: 5px 12px;
   min-height: 32px;
   background: rgba(30, 41, 59, 0.92);
@@ -1427,10 +1456,13 @@
   font-weight: 700;
   cursor: pointer;
 }
-.batch-photo-lightbox-zoom-btn:hover {
-  background: rgba(51, 65, 85, 0.96);
+@media (hover: hover) and (pointer: fine) {
+  #batchPhotoLightboxModal button.batch-photo-lightbox-zoom-btn:hover:not(:disabled) {
+    background: rgba(51, 65, 85, 0.96);
+  }
 }
-.batch-photo-lightbox-close {
+#batchPhotoLightboxModal button.batch-photo-lightbox-close,
+#batchPhotoLightboxModal button.batch-photo-lightbox-close:hover {
   margin-top: 8px;
   padding: 8px 24px;
   background: #334155;
@@ -1444,8 +1476,10 @@
   position: relative;
   z-index: 2;
 }
-.batch-photo-lightbox-close:hover {
-  background: #475569;
+@media (hover: hover) and (pointer: fine) {
+  #batchPhotoLightboxModal button.batch-photo-lightbox-close:hover:not(:disabled) {
+    background: #475569;
+  }
 }
 
 /* --- 報表雙照橫圖轉直放大開關 (桌機與手機抽屜自適應) --- */
@@ -2050,8 +2084,9 @@
   z-index: 2;
 }
 
-.batch-photo-lightbox-tool-btn {
-  background: rgba(255, 255, 255, 0.14);
+#batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn,
+#batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn:hover {
+  background: rgba(30, 41, 59, 0.88);
   color: #ffffff;
   border: 1px solid rgba(255, 255, 255, 0.35);
   border-radius: 8px;
@@ -2061,17 +2096,32 @@
   cursor: pointer;
   min-height: 36px;
 }
-.batch-photo-lightbox-tool-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.25);
-}
-.batch-photo-lightbox-tool-btn:disabled {
+#batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
-.batch-photo-lightbox-tool-btn.is-solo.is-active {
+#batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn.is-solo.is-active,
+#batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn.is-solo.is-active:hover {
   background: #0284c7;
   border-color: #38bdf8;
   color: #ffffff;
+}
+#batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn.is-share,
+#batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn.is-share:hover {
+  background: #0f766e;
+  border-color: #14b8a6;
+  color: #ffffff;
+}
+@media (hover: hover) and (pointer: fine) {
+  #batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn:hover:not(:disabled) {
+    background: rgba(71, 85, 105, 0.94);
+  }
+  #batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn.is-solo.is-active:hover:not(:disabled) {
+    background: #0369a1;
+  }
+  #batchPhotoLightboxModal button.batch-photo-lightbox-tool-btn.is-share:hover:not(:disabled) {
+    background: #115e59;
+  }
 }
 
 .batch-photo-filter-row {

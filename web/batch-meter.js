@@ -3036,6 +3036,7 @@
   // --- 2. 現場拍照、防偽浮水印與縮圖管理 ---
   let _activePhotoTarget = null;
   let _cameraInputEl = null;
+  let _galleryInputEl = null;
 
   function ensureCameraInput() {
     if (_cameraInputEl && document.body.contains(_cameraInputEl)) return _cameraInputEl;
@@ -3054,13 +3055,36 @@
     return input;
   }
 
+  function ensureGalleryInput() {
+    if (_galleryInputEl && document.body.contains(_galleryInputEl)) return _galleryInputEl;
+    let input = document.getElementById("batchGalleryInput");
+    if (!input) {
+      input = document.createElement("input");
+      input.type = "file";
+      input.id = "batchGalleryInput";
+      input.accept = "image/*";
+      input.multiple = true;
+      input.style.display = "none";
+      document.body.appendChild(input);
+    }
+    input.onchange = handleCameraPhotoCaptured;
+    _galleryInputEl = input;
+    return input;
+  }
+
   function buildBatchPhotoActionsHtml(r) {
+    const safeUid = escapeHtml(r.uid);
     return `
-      <div class="batch-card-photo-actions" data-photo-uid="${escapeHtml(r.uid)}">
-        <button type="button" class="batch-photo-btn batch-photo-add-btn" id="photo_btn_${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto('${escapeHtml(r.uid)}');" title="現場拍照（支援多張連拍）">
-          📷 拍照
-        </button>
-        <div class="batch-photo-thumbs-grid" id="photo_thumbs_${escapeHtml(r.uid)}" style="display:none;"></div>
+      <div class="batch-card-photo-actions" data-photo-uid="${safeUid}">
+        <div class="batch-photo-btn-row">
+          <button type="button" class="batch-photo-btn batch-photo-add-btn" id="photo_btn_${safeUid}" onclick="event.stopPropagation(); window.__triggerBatchPhoto('${safeUid}');" title="現場拍照（支援多張連拍）">
+            📷 拍照
+          </button>
+          <button type="button" class="batch-photo-btn batch-photo-gallery-btn" onclick="event.stopPropagation(); window.__triggerBatchGallery('${safeUid}');" title="從手機或電腦相簿選取相片（支援多選，自動讀取原拍攝日期）">
+            🖼️ 相簿
+          </button>
+        </div>
+        <div class="batch-photo-thumbs-grid" id="photo_thumbs_${safeUid}" style="display:none;"></div>
       </div>
     `;
   }
@@ -3074,23 +3098,43 @@
       showToast("批次相片資料庫模組載入中，請稍候重試", "error");
       return;
     }
-    _activePhotoTarget = { uid, type: type || "auto" };
+    _activePhotoTarget = { uid, type: type || "auto", source: "camera" };
     const input = ensureCameraInput();
     input.value = "";
     input.click();
   };
 
+  window.__triggerBatchGallery = function(uid, type = "auto") {
+    if (state.isReadOnlyShare) {
+      showToast("此地圖為唯讀巡查模式，不支援匯入相片功能！", "dup");
+      return;
+    }
+    if (!window.BatchPhotoDB) {
+      showToast("批次相片資料庫模組載入中，請稍候重試", "error");
+      return;
+    }
+    _activePhotoTarget = { uid, type: type || "auto", source: "gallery" };
+    const input = ensureGalleryInput();
+    input.value = "";
+    input.click();
+  };
+
   async function handleCameraPhotoCaptured(e) {
-    const file = e.target.files?.[0];
-    if (!file || !_activePhotoTarget) return;
-    const { uid, type } = _activePhotoTarget;
+    const files = Array.from(e.target.files || []).filter(Boolean);
+    if (!files.length || !_activePhotoTarget) return;
+    const { uid, type, source } = _activePhotoTarget;
     const record = state.records.find(r => r.uid === uid);
     if (!record) return;
 
-    showToast("📷 正在壓印防偽浮水印與儲存照片...", "dup");
+    showToast(
+      files.length > 1
+        ? `🖼️ 正在匯入 ${files.length} 張相片並壓印浮水印...`
+        : (source === "gallery" ? "🖼️ 正在匯入相片並壓印浮水印..." : "📷 正在壓印防偽浮水印與儲存照片..."),
+      "dup"
+    );
 
     let gpsStr = "";
-    if (navigator.geolocation) {
+    if (source !== "gallery" && navigator.geolocation) {
       try {
         const pos = await new Promise((res) => {
           const t = setTimeout(() => res(null), 3000);
@@ -3110,23 +3154,27 @@
     }
 
     try {
-      const captured = window.BatchPhotoDB?.extractPhotoCaptureDate
-        ? await window.BatchPhotoDB.extractPhotoCaptureDate(file)
-        : null;
-      const meta = {
-        custNo: record.custNo,
-        addr: record.addr,
-        code: record.code,
-        pole: record.pole,
-        gps: gpsStr,
-        type,
-        skipAutoRefresh: true
-      };
-      if (captured) {
-        meta.createdAt = captured.createdAt;
-        meta.timeStr = captured.timeStr;
+      let successCount = 0;
+      for (const file of files) {
+        const captured = window.BatchPhotoDB?.extractPhotoCaptureDate
+          ? await window.BatchPhotoDB.extractPhotoCaptureDate(file)
+          : null;
+        const meta = {
+          custNo: record.custNo,
+          addr: record.addr,
+          code: record.code,
+          pole: record.pole,
+          gps: gpsStr,
+          type,
+          skipAutoRefresh: true
+        };
+        if (captured) {
+          meta.createdAt = captured.createdAt;
+          meta.timeStr = captured.timeStr;
+        }
+        await window.BatchPhotoDB.savePhoto(uid, record.custNo, type, file, meta);
+        successCount += 1;
       }
-      await window.BatchPhotoDB.savePhoto(uid, record.custNo, type, file, meta);
       const savedList = await window.BatchPhotoDB.getPhotoListForUid(uid);
       const rec = state.records.find(r => r.uid === uid);
       if (rec) {
@@ -3134,12 +3182,18 @@
         rec._keepVisibleWhileEditing = Boolean(state.hideInspected !== false);
         rec._photoCount = savedList.length;
         updateRecordMarkerLabel(rec);
-        // 智慧判斷：拍照即代表已現場查驗，自動標記為已跑，同時保留目前操作中的標籤與卡片以利續拍或刪照
+        // 智慧判斷：拍照或相簿補傳即代表已現場查驗，自動標記為已跑，同時保留目前操作中的標籤與卡片以利續拍或刪照
         setRecordInspectedState(rec, true);
       }
-      showToast(rec && rec._keepVisibleWhileEditing
-        ? "✅ 已拍照並標記已跑！暫保留顯示供續拍或刪照，關閉彈窗或點擊「完成隱藏」後自動收合"
-        : "✅ 現場相片已安全儲存！");
+      if (rec && rec._keepVisibleWhileEditing) {
+        showToast(successCount > 1
+          ? `✅ 已匯入 ${successCount} 張相片並標記已跑！暫保留顯示供續傳或刪照，關閉彈窗或點擊「完成隱藏」後自動收合`
+          : "✅ 已儲存相片並標記已跑！暫保留顯示供續拍或刪照，關閉彈窗或點擊「完成隱藏」後自動收合");
+      } else {
+        showToast(successCount > 1
+          ? `✅ 已成功從相簿匯入 ${successCount} 張相片！`
+          : "✅ 現場相片已安全儲存！");
+      }
       await refreshBatchPhotoSlotsForUid(uid);
     } catch (err) {
       console.error("照片儲存失敗：", err);
@@ -3172,6 +3226,8 @@
 
   const _batchThumbUrlsByUid = new Map();
   let _lightboxPreviewUrl = null;
+  let _lightboxCurrentBlob = null;
+  let _lightboxCurrentFileName = "";
   let _lightboxRenderSeq = 0;
   let _lightboxState = { list: [], idx: 0, record: null };
   let _batchLbZoom = 1;
@@ -3402,6 +3458,8 @@
     const modal = document.getElementById("batchPhotoLightboxModal");
     if (!modal || !_lightboxState.list.length) return;
     resetBatchLightboxZoom();
+    _lightboxCurrentBlob = null;
+    _lightboxCurrentFileName = "";
     const total = _lightboxState.list.length;
     const idx = ((_lightboxState.idx % total) + total) % total;
     _lightboxState.idx = idx;
@@ -3416,12 +3474,18 @@
     const soloBtn = modal.querySelector("#batchPhotoSoloToggleBtn");
     if (navBar) navBar.style.display = total > 1 ? "flex" : "none";
     if (counterEl) counterEl.textContent = `第 ${idx + 1} / ${total} 張`;
-    if (toolsBar) {
-      toolsBar.style.display = state.isReadOnlyShare ? "none" : "flex";
+    if (toolsBar) toolsBar.style.display = "flex";
+    const hideEditTools = Boolean(state.isReadOnlyShare);
+    if (movePrevBtn) {
+      movePrevBtn.style.display = hideEditTools ? "none" : "";
+      movePrevBtn.disabled = idx <= 0;
     }
-    if (movePrevBtn) movePrevBtn.disabled = idx <= 0;
-    if (moveNextBtn) moveNextBtn.disabled = idx >= total - 1;
+    if (moveNextBtn) {
+      moveNextBtn.style.display = hideEditTools ? "none" : "";
+      moveNextBtn.disabled = idx >= total - 1;
+    }
     if (soloBtn) {
+      soloBtn.style.display = hideEditTools ? "none" : "";
       const isSolo = Boolean(photo.soloPage || photo.meta?.soloPage);
       soloBtn.classList.toggle("is-active", isSolo);
       soloBtn.setAttribute("aria-pressed", String(isSolo));
@@ -3429,8 +3493,8 @@
     }
 
     let displayBlob = photo.blob;
+    const rec = _lightboxState.record || state.records.find(r => r.uid === (photo.uid || window.BatchPhotoDB?.resolveUid(photo))) || null;
     try {
-      const rec = _lightboxState.record || state.records.find(r => r.uid === (photo.uid || window.BatchPhotoDB?.resolveUid(photo))) || null;
       const rendered = window.BatchPhotoDB?.renderPhotoVariant ? await window.BatchPhotoDB.renderPhotoVariant(photo, {
         watermarkMode: state.watermarkMode,
         recordMeta: rec
@@ -3440,6 +3504,13 @@
       console.warn("預覽浮水印合成失敗，改顯示原始圖：", e);
     }
     if (seq !== _lightboxRenderSeq) return;
+
+    _lightboxCurrentBlob = displayBlob;
+    const recSeq = rec?.seqNo ? String(rec.seqNo).replace(/[\\/:*?"<>|#]/g, "_") : "";
+    const formattedCust = (formatCustNo(rec?.custNo || photo.custNo || "photo") || "photo").replace(/[\\/:*?"<>|#]/g, "_");
+    const cleanAddr = (rec?.addr || rec?.code || "").replace(/[\\/:*?"<>|#]/g, "_").trim();
+    const photoNum = String(idx + 1).padStart(2, "0");
+    _lightboxCurrentFileName = `${recSeq ? recSeq + "_" : ""}${formattedCust}_${photoNum}${cleanAddr ? "_" + cleanAddr : ""}.jpg`;
 
     if (_lightboxPreviewUrl) {
       try { URL.revokeObjectURL(_lightboxPreviewUrl); } catch {}
@@ -3475,6 +3546,8 @@
       const closeBatchLightbox = () => {
         modal.style.display = "none";
         resetBatchLightboxZoom();
+        _lightboxCurrentBlob = null;
+        _lightboxCurrentFileName = "";
         if (_lightboxPreviewUrl) {
           try { URL.revokeObjectURL(_lightboxPreviewUrl); } catch {}
           _lightboxPreviewUrl = null;
@@ -3508,6 +3581,7 @@
           <button type="button" class="batch-photo-lightbox-tool-btn" id="batchPhotoMovePrevBtn" title="將此照片順序往前調一格">◀ 前移</button>
           <button type="button" class="batch-photo-lightbox-tool-btn" id="batchPhotoMoveNextBtn" title="將此照片順序往後調一格">後移 ▶</button>
           <button type="button" class="batch-photo-lightbox-tool-btn is-solo" id="batchPhotoSoloToggleBtn" aria-pressed="false" title="在 A4 巡查報告中將此照片獨立印為滿版一頁">🖼️ 獨佔滿版</button>
+          <button type="button" class="batch-photo-lightbox-tool-btn is-share" id="batchPhotoShareBtn" title="分享此相片（手機叫出系統分享，電腦直接下載 JPG）">📤 分享</button>
         </div>
         <button type="button" class="batch-photo-lightbox-close">✕ 關閉預覽</button>
       `;
@@ -3684,6 +3758,40 @@
         }
         await renderBatchLightboxFrame();
         showToast(nextSolo ? "🖼️ 已設為 A4 報表獨佔滿版一頁" : "已取消獨佔滿版（恢復自動並排）");
+      });
+      modal.querySelector("#batchPhotoShareBtn")?.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        e.currentTarget?.blur?.();
+        if (!_lightboxCurrentBlob) {
+          showToast("相片載入中，請稍候再試", "dup");
+          return;
+        }
+        const filename = _lightboxCurrentFileName || "現場拍照.jpg";
+        const mime = _lightboxCurrentBlob.type || "image/jpeg";
+        try {
+          if (typeof navigator.share === "function" && typeof File === "function") {
+            const shareFile = new File([_lightboxCurrentBlob], filename, { type: mime });
+            if (typeof navigator.canShare === "function" && navigator.canShare({ files: [shareFile] })) {
+              await navigator.share({
+                files: [shareFile],
+                title: filename
+              });
+              return;
+            }
+          }
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+          console.warn("系統分享失敗，改用直接下載：", err);
+        }
+        const dlUrl = URL.createObjectURL(_lightboxCurrentBlob);
+        const a = document.createElement("a");
+        a.href = dlUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(dlUrl); } catch {} }, 1500);
+        showToast(`⬇️ 已下載相片：${filename}`);
       });
     }
     renderBatchLightboxFrame();
