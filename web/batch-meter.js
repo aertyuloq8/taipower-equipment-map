@@ -1799,16 +1799,38 @@
       : "📷 本批照片用量：尚無照片（0 張）";
   }
 
+  let _pendingFlyPopupSeq = 0;
+
   function shouldHideMarkerGroup(marker) {
     const group = marker?._batchClusterGroup;
     if (!group || !group.length) return false;
-    const hasVisibleFilter = group.some(item => !item.r.filteredOut);
-    if (!hasVisibleFilter) return true;
-    if (state.hideInspected === false) return false;
+    const activeGroup = group.filter(item => !item.r.filteredOut);
+    if (!activeGroup.length) return true;
     const hasOpenPopup = Boolean(marker.isPopupOpen && marker.isPopupOpen());
-    const hasEditingHold = group.some(item => item.r._keepVisibleWhileEditing);
-    if (hasOpenPopup || hasEditingHold) return false;
-    return group.every(item => item.r.inspected);
+    const hasEditingHold = activeGroup.some(item => item.r._keepVisibleWhileEditing);
+    const hasTempPeek = activeGroup.some(item => item.r._tempInspectPeek);
+    if (hasOpenPopup || hasEditingHold || hasTempPeek) return false;
+    const pf = state.photoStatusFilter || "all";
+    if (pf === "has_photo") {
+      return !activeGroup.some(item => (item.r._photoCount || 0) > 0);
+    }
+    if (pf === "today_photo") {
+      return !activeGroup.some(item => Boolean(item.r._hasTodayPhoto));
+    }
+    if (pf === "no_photo") {
+      return !activeGroup.some(item => (item.r._photoCount || 0) === 0 && !(state.hideInspected !== false && item.r.inspected));
+    }
+    if (state.hideInspected === false) return false;
+    return activeGroup.every(item => item.r.inspected);
+  }
+
+  function clearTempInspectPeeks(exceptUid = null) {
+    (state.records || []).forEach(r => {
+      if (!r._tempInspectPeek || r.uid === exceptUid) return;
+      if (r.marker?.isPopupOpen && r.marker.isPopupOpen()) return;
+      r._tempInspectPeek = false;
+      updateMarkerInspectedUI(r);
+    });
   }
 
   function releaseEditingHold(exceptUid = null) {
@@ -1972,9 +1994,10 @@
       const marker = e.popup?._source;
       const group = marker?._batchClusterGroup;
       if (!group || !group.length) return;
-      // 待 Leaflet 完成 popup 關閉狀態更新後，再自動收合已完成拍照的點位與卡片
+      // 待 Leaflet 完成 popup 關閉狀態更新後，再自動收合已完成拍照或暫時檢視的點位與卡片
       setTimeout(() => {
         group.forEach(item => {
+          item.r._tempInspectPeek = false;
           if (item.r._keepVisibleWhileEditing) {
             item.r._keepVisibleWhileEditing = false;
             updateCardInspectedUI(item.r);
@@ -2956,21 +2979,31 @@
       el.addEventListener("click", () => {
         const uid = el.dataset.meterUid;
         releaseEditingHold(uid);
+        clearTempInspectPeeks(uid);
         const r = state.records.find(item => item.uid === uid) || state.records[parseInt(el.dataset.meterIdx, 10)];
         const map = getMap();
         if (map && r && Number.isFinite(r.lat) && Number.isFinite(r.lng)) {
           if (!state.showLabels) {
             toggleBatchLabels(true); // 使用者點選特定項目查看時，自動還原顯示標籤與標記
           }
+          r._tempInspectPeek = true;
           if (r.marker && !state.layerGroup.hasLayer(r.marker)) {
             state.layerGroup.addLayer(r.marker);
             if (state.showLabels && r.marker.getTooltip()) {
               r.marker.openTooltip();
             }
           }
+          const flySeq = ++_pendingFlyPopupSeq;
           map.flyTo([r.lat, r.lng], Math.max(map.getZoom(), 17), { duration: 0.8 });
           if (r.marker) {
             setTimeout(() => {
+              if (flySeq !== _pendingFlyPopupSeq) return;
+              if (!state.layerGroup.hasLayer(r.marker)) {
+                state.layerGroup.addLayer(r.marker);
+                if (state.showLabels && r.marker.getTooltip()) {
+                  r.marker.openTooltip();
+                }
+              }
               r.marker.openPopup();
               // 若為同變壓器多電表，自動將彈窗內對應電表捲入視野並短暫高亮
               setTimeout(() => {
@@ -3333,6 +3366,7 @@
           setRecordInspectedState(rec, false);
         } else {
           updateCardInspectedUI(rec);
+          updateMarkerInspectedUI(rec);
         }
       }
       updatePhotoFilterUI();
@@ -3448,6 +3482,7 @@
       });
       updatePhotoFilterUI();
       applyBatchCardVisibility();
+      updateBatchViewportCulling();
       updateBatchPhotoStorageStat();
     } catch (e) {
       console.warn("批量刷新照片失敗：", e);
@@ -7338,8 +7373,10 @@
       if (!btn) return;
       const nextFilter = btn.dataset.photoFilter || "all";
       state.photoStatusFilter = nextFilter;
+      clearTempInspectPeeks();
       updatePhotoFilterUI();
       applyBatchCardVisibility();
+      updateBatchViewportCulling();
     });
 
     // 專屬分享短網址 (訪客唯讀巡查模式)
@@ -7695,13 +7732,14 @@
     const isHiding = state.hideInspected !== false;
     state.records.forEach(r => {
       r._keepVisibleWhileEditing = false;
+      r._tempInspectPeek = false;
       updateCardInspectedUI(r);
     });
 
     // 2. 地圖圖層與視野動態裁切
     updateBatchViewportCulling();
 
-    if (isHiding) {
+    if (isHiding && state.photoStatusFilter !== "has_photo" && state.photoStatusFilter !== "today_photo") {
       // 若當前開啟的彈窗所屬點位已被隱藏，關閉彈窗
       const activePopupUid = document.querySelector(".batch-popup-meter-item")?.dataset?.popupMeterUid;
       if (activePopupUid) {
