@@ -4314,11 +4314,12 @@
             soloPage: Boolean(photo.soloPage || photo.meta?.soloPage),
             createdAt: Number(photo.createdAt || photo.meta?.createdAt || 0),
             timeStr: photo.timeStr || photo.meta?.timeStr || "",
+            dateKey: getBatchPhotoDateKey(photo),
             meta: photo.meta
           });
         }
-        rawPhotosByUid.set(record.uid, srcUrls.map(({ id, src, soloPage, createdAt, timeStr }) => ({
-          id, src, soloPage, createdAt, timeStr
+        rawPhotosByUid.set(record.uid, srcUrls.map(({ id, src, soloPage, createdAt, timeStr, dateKey }) => ({
+          id, src, soloPage, createdAt, timeStr, dateKey
         })));
         const pagedSrcs = paginateRecordPhotos(srcUrls, filtered.layoutMode)
           .map(grp => grp.map(item => item.src));
@@ -4383,6 +4384,9 @@
           soloPage: Boolean(p.soloPage),
           createdAt: Number(p.createdAt) || 0,
           timeStr: p.timeStr || "",
+          dateKey: p.dateKey || getBatchPhotoDateKey(p),
+          rotation: Number(p.rotation) || 0,
+          note: p.note || "",
           hidden: false
         }));
       } else if (archivedFileMap instanceof Map) {
@@ -4396,6 +4400,9 @@
           soloPage: false,
           createdAt: 0,
           timeStr: "",
+          dateKey: "unknown",
+          rotation: 0,
+          note: "",
           hidden: false
         })).filter(p => Boolean(p.src));
       }
@@ -4408,17 +4415,26 @@
         addr: r.addr || "--",
         code: r.code || "--",
         pole: r.pole || "",
+        hidden: false,
         photos
       };
     });
 
     const safeJsonForHtml = JSON.stringify({
+      version: 2,
       records: initialRecords,
       headerDatePrefix: options.headerDatePrefix || "日期",
       headerDateLabel: options.headerDateLabel || formatDateKeySlash(getTodayLocalDateKey()),
+      scopeLabel: options.scopeLabel || "",
+      reportTitle: "",
+      inspectorName: "",
       sortBy: options.sortBy || "seq",
       layoutMode: options.layoutMode || "auto",
-      autoRotate: Boolean(state.a4AutoRotate)
+      paperOrientation: "landscape",
+      includeCover: false,
+      autoRotate: Boolean(state.a4AutoRotate),
+      filterDate: "all",
+      filterKeyword: ""
     })
       .replace(/</g, "\\u003c")
       .replace(/>/g, "\\u003e")
@@ -4431,31 +4447,155 @@
 <head>
   <meta charset="UTF-8">
   <title>現場拍照存證報告</title>
+  <style id="offlinePageSizeStyle">@page { size: A4 landscape; margin: 0; }</style>
   <style>
-    @page {
-      size: A4 landscape;
-      margin: 0;
-    }
     * { box-sizing: border-box; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Microsoft JhengHei", "Segoe UI", sans-serif;
       background: #f1f5f9;
       color: #1e293b;
       margin: 0;
-      padding: 16px;
+      padding: 12px 16px 28px;
+    }
+    .offline-workspace {
+      display: flex;
+      align-items: flex-start;
+      gap: 16px;
+      max-width: 1620px;
+      margin: 0 auto;
+    }
+    .offline-toc-sidebar {
+      flex: 0 0 256px;
+      width: 256px;
+      position: sticky;
+      top: 12px;
+      max-height: calc(100vh - 24px);
+      display: flex;
+      flex-direction: column;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+      z-index: 900;
+    }
+    .offline-workspace.is-toc-collapsed .offline-toc-sidebar {
+      display: none;
+    }
+    .offline-toc-head {
+      padding: 10px 12px;
+      border-bottom: 1px solid #e2e8f0;
+      background: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 800;
+      color: #0f766e;
+    }
+    .offline-toc-stat {
+      font-size: 11px;
+      font-weight: 700;
+      color: #64748b;
+    }
+    .offline-toc-list {
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .offline-toc-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      text-align: left;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 7px 9px;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .offline-toc-item:hover {
+      background: #f0fdfa;
+      border-color: #99f6e4;
+    }
+    .offline-toc-item.is-skipped {
+      background: #fffbeb;
+      border-color: #fde68a;
+      opacity: 0.85;
+    }
+    .offline-toc-item-main {
+      min-width: 0;
+      flex: 1;
+    }
+    .offline-toc-item-title {
+      font-size: 12px;
+      font-weight: 800;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .offline-toc-item-sub {
+      font-size: 11px;
+      color: #64748b;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 2px;
+    }
+    .offline-toc-badge {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #334155;
+    }
+    .offline-toc-badge.is-warn {
+      background: #fef3c7;
+      color: #92400e;
+    }
+    .offline-main-col {
+      flex: 1 1 auto;
+      min-width: 0;
     }
     .no-print {
       display: flex;
-      flex-wrap: wrap;
+      flex-direction: column;
       gap: 8px;
-      align-items: center;
-      justify-content: flex-end;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
       position: sticky;
       top: 10px;
       z-index: 1000;
     }
-    .offline-select-chip {
+    .offline-toolbar-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(248, 250, 252, 0.94);
+      backdrop-filter: blur(8px);
+      border: 1px solid #cbd5e1;
+      border-radius: 14px;
+      padding: 8px 12px;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+    }
+    .offline-toolbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+    }
+    .offline-select-chip,
+    .offline-input-chip {
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -4466,40 +4606,77 @@
       font-size: 12.5px;
       font-weight: 700;
       color: #334155;
-      box-shadow: 0 3px 8px rgba(0,0,0,0.08);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.05);
     }
-    .offline-select-chip select {
+    .offline-select-chip select,
+    .offline-input-chip input {
       border: none;
       background: transparent;
       font-size: 12.5px;
       font-weight: 700;
       color: #0f766e;
       outline: none;
-      cursor: pointer;
+      font-family: inherit;
     }
+    .offline-select-chip select { cursor: pointer; }
+    .offline-input-chip input { width: 128px; color: #0f172a; font-weight: 600; }
+    .offline-input-chip input::placeholder { color: #94a3b8; font-weight: 500; }
     .offline-tool-btn {
       background: #ffffff;
       color: #334155;
       border: 1px solid #cbd5e1;
       border-radius: 20px;
-      padding: 7px 12px;
+      padding: 6px 12px;
       font-size: 12.5px;
       font-weight: 700;
       cursor: pointer;
-      box-shadow: 0 3px 8px rgba(0,0,0,0.08);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+      font-family: inherit;
     }
     .offline-tool-btn:hover { background: #f8fafc; border-color: #94a3b8; }
+    .offline-tool-btn.is-active {
+      background: #f0fdfa;
+      border-color: #0f766e;
+      color: #0f766e;
+    }
     .offline-tool-btn.is-warn {
       background: #fffbeb;
       border-color: #fcd34d;
       color: #92400e;
     }
+    .offline-tool-btn.is-save {
+      background: #eff6ff;
+      border-color: #93c5fd;
+      color: #1d4ed8;
+    }
+    .offline-tool-btn.is-save:hover { background: #dbeafe; }
+    .offline-check-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 20px;
+      padding: 5px 11px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #334155;
+      cursor: pointer;
+      user-select: none;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.05);
+    }
+    .offline-check-chip.is-checked {
+      background: #f0fdfa;
+      border-color: #0f766e;
+      color: #0f766e;
+    }
+    .offline-check-chip input { accent-color: #0f766e; cursor: pointer; }
     .offline-rotate-toggle {
       position: relative;
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 7px 13px;
+      padding: 6px 12px;
       background: #ffffff;
       border: 1px solid #cbd5e1;
       border-radius: 20px;
@@ -4508,7 +4685,7 @@
       color: #334155;
       cursor: pointer;
       user-select: none;
-      box-shadow: 0 3px 8px rgba(0,0,0,0.08);
+      box-shadow: 0 2px 6px rgba(0,0,0,0.05);
     }
     .offline-rotate-toggle.is-checked {
       background: #f0fdfa;
@@ -4552,12 +4729,13 @@
       color: #ffffff;
       border: none;
       border-radius: 20px;
-      padding: 9px 20px;
-      font-size: 13.5px;
+      padding: 8px 18px;
+      font-size: 13px;
       font-weight: 700;
       cursor: pointer;
       box-shadow: 0 4px 10px rgba(0,0,0,0.15);
       transition: background 0.15s;
+      font-family: inherit;
     }
     .print-btn:hover { background: #115e59; }
     .report-wrap {
@@ -4584,6 +4762,12 @@
       overflow: hidden;
       box-sizing: border-box;
     }
+    body.is-portrait .batch-a4-page {
+      width: 210mm;
+      height: 285mm;
+      max-height: 285mm;
+      padding: 7mm 9mm;
+    }
     .batch-a4-page:last-child {
       page-break-after: avoid;
       break-after: avoid;
@@ -4592,35 +4776,70 @@
       flex: 0 0 auto;
       display: flex;
       justify-content: space-between;
-      align-items: center;
+      align-items: flex-start;
+      gap: 10px;
       border-bottom: 2px solid #0f766e;
       padding-bottom: 2mm;
       margin-bottom: 2.5mm;
     }
+    .batch-a4-custom-title {
+      font-size: 11pt;
+      font-weight: 800;
+      color: #0f172a;
+      margin-bottom: 1mm;
+    }
     .batch-a4-title {
-      font-size: 15pt;
+      font-size: 14.5pt;
       font-weight: 700;
       color: #0f766e;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
     }
     .batch-a4-meta-row {
-      font-size: 10pt;
+      font-size: 9.5pt;
       color: #1e293b;
       font-weight: 600;
       display: flex;
-      gap: 5mm;
+      flex-wrap: wrap;
+      gap: 4mm;
     }
+    .offline-skip-rec-btn {
+      background: #fef2f2;
+      color: #b91c1c;
+      border: 1px solid #fecaca;
+      border-radius: 999px;
+      padding: 2px 9px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-top: 2px;
+      font-family: inherit;
+    }
+    .offline-skip-rec-btn:hover { background: #fee2e2; }
     .batch-a4-photos-row {
-      flex: 1 1 auto;
+      flex: 1 1 0;
       min-height: 0;
+      width: 100%;
       display: grid;
       grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1fr;
       gap: 4mm;
-      height: calc(198mm - 28mm);
-      max-height: calc(198mm - 28mm);
       box-sizing: border-box;
+    }
+    body.is-portrait .batch-a4-photos-row:not(.is-single):not(.is-grid4) {
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr 1fr;
     }
     .batch-a4-photos-row.is-single {
       grid-template-columns: 1fr;
+      grid-template-rows: 1fr;
+    }
+    .batch-a4-photos-row.is-grid4 {
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+      gap: 3.5mm;
     }
     .batch-a4-photo-box {
       position: relative;
@@ -4628,7 +4847,8 @@
       border-radius: 4px;
       background: #f8fafc;
       display: flex;
-      align-items: center;
+      flex-direction: column;
+      align-items: stretch;
       justify-content: center;
       overflow: hidden;
       height: 100%;
@@ -4637,13 +4857,15 @@
     }
     .offline-photo-ctrl {
       position: absolute;
-      top: 8px;
-      right: 8px;
+      top: 7px;
+      right: 7px;
       z-index: 20;
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 4px;
-      background: rgba(15, 23, 42, 0.78);
+      max-width: calc(100% - 14px);
+      background: rgba(15, 23, 42, 0.8);
       backdrop-filter: blur(4px);
       padding: 4px 6px;
       border-radius: 999px;
@@ -4653,7 +4875,7 @@
       color: #e2e8f0;
       font-size: 11px;
       font-weight: 800;
-      padding: 0 5px 0 4px;
+      padding: 0 4px;
     }
     .offline-ctrl-btn {
       background: rgba(255, 255, 255, 0.14);
@@ -4662,9 +4884,10 @@
       border-radius: 999px;
       font-size: 11px;
       font-weight: 700;
-      padding: 3px 8px;
+      padding: 2px 7px;
       cursor: pointer;
-      line-height: 1.3;
+      line-height: 1.35;
+      font-family: inherit;
     }
     .offline-ctrl-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.28); }
     .offline-ctrl-btn:disabled { opacity: 0.35; cursor: not-allowed; }
@@ -4672,13 +4895,21 @@
       background: #0284c7;
       border-color: #38bdf8;
     }
+    .offline-ctrl-btn.is-rot.is-active {
+      background: #7c3aed;
+      border-color: #c4b5fd;
+    }
+    .offline-ctrl-btn.is-note.is-active {
+      background: #d97706;
+      border-color: #fcd34d;
+    }
     .offline-ctrl-btn.is-hide:hover {
       background: rgba(220, 38, 38, 0.85);
       border-color: #fca5a5;
     }
     .batch-a4-photo-img-wrap {
+      flex: 1 1 0;
       width: 100%;
-      height: 100%;
       min-height: 0;
       display: flex;
       align-items: center;
@@ -4693,6 +4924,42 @@
       max-width: 100%;
       max-height: 100%;
       object-fit: contain;
+      cursor: zoom-in;
+    }
+    .offline-photo-note {
+      flex: 0 0 auto;
+      padding: 1.5mm 3mm;
+      border-top: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #0f172a;
+      font-size: 9pt;
+      font-weight: 600;
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .batch-a4-cover-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 9pt;
+      margin-top: 1.5mm;
+    }
+    .batch-a4-cover-table th,
+    .batch-a4-cover-table td {
+      border: 1px solid #cbd5e1;
+      padding: 4px 6px;
+      text-align: left;
+      vertical-align: middle;
+    }
+    .batch-a4-cover-table th {
+      background: #f0fdfa;
+      color: #0f766e;
+      font-weight: 800;
+    }
+    .batch-a4-cover-row {
+      cursor: pointer;
+    }
+    .batch-a4-cover-row:hover td {
+      background: #f8fafc;
     }
     .batch-a4-empty-photo {
       font-size: 13pt;
@@ -4703,11 +4970,120 @@
       background: #e0f2fe;
       color: #0369a1;
       border: 1px solid #bae6fd;
-      padding: 6px 12px;
+      padding: 5px 11px;
       border-radius: 999px;
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 700;
     }
+    .offline-lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 3000;
+      background: rgba(15, 23, 42, 0.88);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      gap: 12px;
+    }
+    .offline-lightbox[hidden] { display: none !important; }
+    .offline-lightbox-stage {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .offline-lightbox-img {
+      max-width: 86vw;
+      max-height: 76vh;
+      object-fit: contain;
+      border-radius: 6px;
+      box-shadow: 0 12px 36px rgba(0,0,0,0.45);
+      background: #ffffff;
+    }
+    .offline-lightbox-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: rgba(30, 41, 59, 0.94);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      border-radius: 14px;
+      padding: 10px 16px;
+      color: #f8fafc;
+      max-width: 92vw;
+    }
+    .offline-lightbox-meta {
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .offline-lightbox-note {
+      font-size: 12.5px;
+      color: #fde68a;
+      font-weight: 700;
+    }
+    .offline-note-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 3200;
+      background: rgba(15, 23, 42, 0.55);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .offline-note-modal[hidden] { display: none !important; }
+    .offline-note-card {
+      width: 100%;
+      max-width: 440px;
+      background: #ffffff;
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 16px 40px rgba(15, 23, 42, 0.28);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .offline-note-card h3 {
+      margin: 0;
+      font-size: 15px;
+      color: #0f172a;
+    }
+    .offline-note-card textarea {
+      width: 100%;
+      min-height: 78px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 9px 10px;
+      font-family: inherit;
+      font-size: 13px;
+      resize: vertical;
+    }
+    .offline-note-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .offline-toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 3500;
+      background: #0f766e;
+      color: #ffffff;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      box-shadow: 0 10px 24px rgba(15, 23, 42, 0.24);
+      max-width: 420px;
+    }
+    .offline-toast[hidden] { display: none !important; }
     @media print {
       body {
         background: #ffffff !important;
@@ -4715,8 +5091,24 @@
         margin: 0 !important;
         width: 297mm !important;
       }
+      body.is-portrait {
+        width: 210mm !important;
+      }
+      .offline-workspace,
+      .offline-main-col {
+        display: block !important;
+        max-width: none !important;
+        width: auto !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
       .no-print,
-      .offline-photo-ctrl {
+      .offline-photo-ctrl,
+      .offline-toc-sidebar,
+      .offline-skip-rec-btn,
+      .offline-lightbox,
+      .offline-note-modal,
+      .offline-toast {
         display: none !important;
       }
       .report-wrap {
@@ -4724,6 +5116,9 @@
         width: 297mm !important;
         margin: 0 !important;
         padding: 0 !important;
+      }
+      body.is-portrait .report-wrap {
+        width: 210mm !important;
       }
       .batch-a4-page {
         box-shadow: none !important;
@@ -4739,58 +5134,232 @@
         box-sizing: border-box !important;
         padding: 6mm 10mm !important;
       }
+      body.is-portrait .batch-a4-page {
+        width: 210mm !important;
+        height: 285mm !important;
+        max-height: 285mm !important;
+        padding: 7mm 9mm !important;
+      }
       .batch-a4-page:last-child {
         page-break-after: avoid !important;
         break-after: avoid !important;
+      }
+      .batch-a4-photo-img {
+        cursor: default !important;
       }
     }
   </style>
 </head>
 <body>
-  <div class="no-print">
-    ${scopeTagHtml}
-    <label class="offline-select-chip" title="切換報告電表頁次排序">
-      <span>排序</span>
-      <select id="offlineSortSelect">
-        <option value="seq" ${options.sortBy === "seq" || !options.sortBy ? "selected" : ""}>清單原編號</option>
-        <option value="photo_asc" ${options.sortBy === "photo_asc" ? "selected" : ""}>先拍先印</option>
-        <option value="photo_desc" ${options.sortBy === "photo_desc" ? "selected" : ""}>後拍先印</option>
-        <option value="custNo" ${options.sortBy === "custNo" ? "selected" : ""}>依電號</option>
-      </select>
-    </label>
-    <label class="offline-select-chip" title="切換整批照片分頁版型">
-      <span>排版</span>
-      <select id="offlineLayoutSelect">
-        <option value="auto" ${options.layoutMode === "auto" || !options.layoutMode ? "selected" : ""}>標準 2 張/頁</option>
-        <option value="first_solo" ${options.layoutMode === "first_solo" ? "selected" : ""}>首張滿版 (1+2)</option>
-        <option value="single" ${options.layoutMode === "single" ? "selected" : ""}>全部 1 張/頁</option>
-      </select>
-    </label>
-    <button type="button" class="offline-tool-btn is-warn" id="offlineRestoreHiddenBtn" hidden>👁️ 還原略過照片 (0)</button>
-    <button type="button" class="offline-tool-btn" id="offlineResetBtn" title="回復為匯出時的初始順序與排版">↩️ 回復預設</button>
-    <label class="offline-rotate-toggle ${state.a4AutoRotate ? 'is-checked' : ''}" id="offlineRotateLabel" title="自動依格位方向轉向放大：雙照時橫拍轉直、單照時直拍轉橫">
-      <input type="checkbox" id="offlineAutoRotateChk" ${state.a4AutoRotate ? 'checked' : ''} />
-      <span class="offline-rotate-switch" aria-hidden="true"></span>
-      <span>🔄 照片智慧轉向放大</span>
-    </label>
-    <button class="print-btn" onclick="window.print()">🖨️ 一鍵列印 A4 存證報告 / 另存 PDF</button>
+  <div class="offline-workspace" id="offlineWorkspace">
+    <aside class="offline-toc-sidebar no-print" id="offlineTocSidebar" aria-label="電表快速目錄">
+      <div class="offline-toc-head">
+        <span>📑 快速目錄</span>
+        <span class="offline-toc-stat" id="offlineTocStat">0 戶</span>
+      </div>
+      <div class="offline-toc-list" id="offlineTocList"></div>
+    </aside>
+
+    <main class="offline-main-col">
+      <div class="no-print">
+        <div class="offline-toolbar-row">
+          <div class="offline-toolbar-group">
+            <button type="button" class="offline-tool-btn is-active" id="offlineTocToggleBtn" title="顯示/收合左側目錄">📑 目錄</button>
+            ${scopeTagHtml}
+            <label class="offline-select-chip" title="篩選拍照日期">
+              <span>📅 日期</span>
+              <select id="offlineDateFilterSelect">
+                <option value="all">全部日期</option>
+              </select>
+            </label>
+            <label class="offline-input-chip" title="搜尋編號、電號、地址或桿名">
+              <span>🔍</span>
+              <input type="search" id="offlineSearchInput" placeholder="電號 / 地址 / 桿名" />
+            </label>
+            <label class="offline-select-chip" title="切換報告電表頁次排序">
+              <span>排序</span>
+              <select id="offlineSortSelect">
+                <option value="seq" ${options.sortBy === "seq" || !options.sortBy ? "selected" : ""}>清單原編號</option>
+                <option value="photo_asc" ${options.sortBy === "photo_asc" ? "selected" : ""}>先拍先印</option>
+                <option value="photo_desc" ${options.sortBy === "photo_desc" ? "selected" : ""}>後拍先印</option>
+                <option value="custNo" ${options.sortBy === "custNo" ? "selected" : ""}>依電號</option>
+              </select>
+            </label>
+            <label class="offline-select-chip" title="切換整批照片分頁版型">
+              <span>排版</span>
+              <select id="offlineLayoutSelect">
+                <option value="auto" ${options.layoutMode === "auto" || !options.layoutMode ? "selected" : ""}>標準 2 張/頁</option>
+                <option value="first_solo" ${options.layoutMode === "first_solo" ? "selected" : ""}>首張滿版 (1+2)</option>
+                <option value="single" ${options.layoutMode === "single" ? "selected" : ""}>全部 1 張/頁</option>
+                <option value="grid4" ${options.layoutMode === "grid4" ? "selected" : ""}>4 張/頁 (2×2 省紙)</option>
+              </select>
+            </label>
+            <label class="offline-select-chip" title="切換 A4 紙張方向">
+              <span>紙張</span>
+              <select id="offlineOrientationSelect">
+                <option value="landscape" selected>A4 橫式</option>
+                <option value="portrait">A4 直式</option>
+              </select>
+            </label>
+          </div>
+          <div class="offline-toolbar-group">
+            <label class="offline-input-chip" title="可自訂印在每頁上方的報告標題（留白不印出）">
+              <span>🏷️ 標題</span>
+              <input type="text" id="offlineTitleInput" placeholder="選填報告標題" />
+            </label>
+            <label class="offline-input-chip" title="可填入巡查人員姓名（留白不印出）">
+              <span>👤 人員</span>
+              <input type="text" id="offlineInspectorInput" placeholder="選填巡查人員" style="width:92px;" />
+            </label>
+            <label class="offline-check-chip" id="offlineCoverLabel" title="在第一頁加入各戶彙整目錄總表">
+              <input type="checkbox" id="offlineCoverChk" />
+              <span>📋 附總表封面</span>
+            </label>
+            <label class="offline-rotate-toggle ${state.a4AutoRotate ? 'is-checked' : ''}" id="offlineRotateLabel" title="自動依格位方向轉向放大">
+              <input type="checkbox" id="offlineAutoRotateChk" ${state.a4AutoRotate ? 'checked' : ''} />
+              <span class="offline-rotate-switch" aria-hidden="true"></span>
+              <span>🔄 智慧轉向</span>
+            </label>
+            <button type="button" class="offline-tool-btn is-warn" id="offlineRestoreHiddenBtn" hidden>👁️ 還原略過 (0)</button>
+            <button type="button" class="offline-tool-btn" id="offlineResetBtn" title="回復為匯出時的初始順序與排版">↩️ 回復預設</button>
+            <button type="button" class="offline-tool-btn is-save" id="offlineSaveHtmlBtn" title="將目前順序、旋轉、備註與排版存成新的 HTML">💾 另存已排版.html</button>
+            <button type="button" class="print-btn" onclick="window.print()">🖨️ 一鍵列印 / PDF</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="report-wrap" id="offlineReportWrap">
+        ${pagesHtml}
+      </div>
+    </main>
   </div>
-  <div class="report-wrap" id="offlineReportWrap">
-    ${pagesHtml}
+
+  <div class="offline-lightbox no-print" id="offlineLightbox" hidden role="dialog" aria-modal="true" aria-label="相片放大檢視">
+    <div class="offline-lightbox-stage">
+      <img class="offline-lightbox-img" id="offlineLightboxImg" src="" alt="放大檢視" />
+    </div>
+    <div class="offline-lightbox-bar">
+      <span class="offline-lightbox-meta" id="offlineLightboxMeta"></span>
+      <span class="offline-lightbox-note" id="offlineLightboxNote" hidden></span>
+      <button type="button" class="offline-ctrl-btn" id="offlineLightboxRotateBtn">↻ 旋轉 90°</button>
+      <button type="button" class="offline-ctrl-btn" id="offlineLightboxNoteBtn">✎ 編輯備註</button>
+      <button type="button" class="offline-ctrl-btn is-hide" id="offlineLightboxCloseBtn">✕ 關閉 (ESC)</button>
+    </div>
   </div>
+
+  <div class="offline-note-modal no-print" id="offlineNoteModal" hidden role="dialog" aria-modal="true" aria-labelledby="offlineNoteModalTitle">
+    <div class="offline-note-card">
+      <h3 id="offlineNoteModalTitle">✎ 編輯相片補註說明</h3>
+      <textarea id="offlineNoteInput" placeholder="輸入補註文字（例如：表號異常、封印鬆脫；留空則列印時不佔空間）"></textarea>
+      <div class="offline-note-actions">
+        <button type="button" class="offline-tool-btn" id="offlineNoteClearBtn">清除</button>
+        <button type="button" class="offline-tool-btn" id="offlineNoteCancelBtn">取消</button>
+        <button type="button" class="print-btn" id="offlineNoteSaveBtn" style="padding:7px 16px;font-size:12.5px;">儲存備註</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="offline-toast no-print" id="offlineToast" hidden></div>
+
+  <script id="offlineInitialData" type="application/json">${safeJsonForHtml}</script>
   <script>
     (function() {
-      const INITIAL_DATA = ${safeJsonForHtml};
-      const cloneState = (obj) => JSON.parse(JSON.stringify(obj));
-      let docState = cloneState(INITIAL_DATA);
+      const dataEl = document.getElementById("offlineInitialData");
+      const INITIAL_DATA = JSON.parse(dataEl ? dataEl.textContent : "{}");
 
+      function normalizeState(raw) {
+        const s = JSON.parse(JSON.stringify(raw || {}));
+        s.records = (s.records || []).map((r, idx) => ({
+          uid: r.uid || ("rec_" + idx),
+          origIdx: Number.isFinite(Number(r.origIdx)) ? Number(r.origIdx) : idx,
+          seqNo: r.seqNo || (idx + 1),
+          custNo: r.custNo || "",
+          formattedCustNo: r.formattedCustNo || r.custNo || "--",
+          addr: r.addr || "--",
+          code: r.code || "--",
+          pole: r.pole || "",
+          hidden: Boolean(r.hidden),
+          photos: (r.photos || []).map((p, pIdx) => ({
+            id: p.id || ((r.uid || ("rec_" + idx)) + "_" + pIdx),
+            src: p.src || "",
+            soloPage: Boolean(p.soloPage),
+            createdAt: Number(p.createdAt) || 0,
+            timeStr: p.timeStr || "",
+            dateKey: p.dateKey || ((p.timeStr || "").slice(0, 10) || "unknown"),
+            rotation: (((Number(p.rotation) || 0) % 360) + 360) % 360,
+            note: p.note || "",
+            hidden: Boolean(p.hidden)
+          }))
+        }));
+        s.headerDatePrefix = s.headerDatePrefix || "日期";
+        s.headerDateLabel = s.headerDateLabel || "";
+        s.reportTitle = s.reportTitle || "";
+        s.inspectorName = s.inspectorName || "";
+        s.sortBy = s.sortBy || "seq";
+        s.layoutMode = s.layoutMode || "auto";
+        s.paperOrientation = s.paperOrientation === "portrait" ? "portrait" : "landscape";
+        s.includeCover = Boolean(s.includeCover);
+        s.autoRotate = Boolean(s.autoRotate);
+        s.filterDate = s.filterDate || "all";
+        s.filterKeyword = s.filterKeyword || "";
+        return s;
+      }
+
+      const DEFAULT_STATE = normalizeState(INITIAL_DATA);
+      let docState = normalizeState(INITIAL_DATA);
+
+      const workspaceEl = document.getElementById("offlineWorkspace");
+      const tocToggleBtn = document.getElementById("offlineTocToggleBtn");
+      const tocListEl = document.getElementById("offlineTocList");
+      const tocStatEl = document.getElementById("offlineTocStat");
+      const pageSizeStyleEl = document.getElementById("offlinePageSizeStyle");
       const wrapEl = document.getElementById("offlineReportWrap");
+      const dateFilterSel = document.getElementById("offlineDateFilterSelect");
+      const searchInput = document.getElementById("offlineSearchInput");
       const sortSel = document.getElementById("offlineSortSelect");
       const layoutSel = document.getElementById("offlineLayoutSelect");
+      const orientSel = document.getElementById("offlineOrientationSelect");
+      const titleInput = document.getElementById("offlineTitleInput");
+      const inspectorInput = document.getElementById("offlineInspectorInput");
+      const coverChk = document.getElementById("offlineCoverChk");
+      const coverLbl = document.getElementById("offlineCoverLabel");
       const restoreBtn = document.getElementById("offlineRestoreHiddenBtn");
       const resetBtn = document.getElementById("offlineResetBtn");
+      const saveHtmlBtn = document.getElementById("offlineSaveHtmlBtn");
       const chk = document.getElementById("offlineAutoRotateChk");
       const lbl = document.getElementById("offlineRotateLabel");
+
+      const lightboxEl = document.getElementById("offlineLightbox");
+      const lightboxImgEl = document.getElementById("offlineLightboxImg");
+      const lightboxMetaEl = document.getElementById("offlineLightboxMeta");
+      const lightboxNoteEl = document.getElementById("offlineLightboxNote");
+      const lightboxRotateBtn = document.getElementById("offlineLightboxRotateBtn");
+      const lightboxNoteBtn = document.getElementById("offlineLightboxNoteBtn");
+      const lightboxCloseBtn = document.getElementById("offlineLightboxCloseBtn");
+
+      const noteModalEl = document.getElementById("offlineNoteModal");
+      const noteInputEl = document.getElementById("offlineNoteInput");
+      const noteSaveBtn = document.getElementById("offlineNoteSaveBtn");
+      const noteClearBtn = document.getElementById("offlineNoteClearBtn");
+      const noteCancelBtn = document.getElementById("offlineNoteCancelBtn");
+      const toastEl = document.getElementById("offlineToast");
+
+      let activeLightboxTarget = null;
+      let activeNoteTarget = null;
+      let toastTimer = null;
+
+      if (window.innerWidth < 1280 && workspaceEl && tocToggleBtn) {
+        workspaceEl.classList.add("is-toc-collapsed");
+        tocToggleBtn.classList.remove("is-active");
+      }
+
+      function showOfflineToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.hidden = false;
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toastEl.hidden = true; }, 4500);
+      }
 
       function esc(str) {
         return String(str == null ? "" : str)
@@ -4800,11 +5369,40 @@
           .replace(/"/g, "&quot;");
       }
 
+      function applyPaperOrientation(orientation) {
+        const isPortrait = orientation === "portrait";
+        docState.paperOrientation = isPortrait ? "portrait" : "landscape";
+        if (pageSizeStyleEl) {
+          pageSizeStyleEl.textContent = isPortrait
+            ? "@page { size: A4 portrait; margin: 0; }"
+            : "@page { size: A4 landscape; margin: 0; }";
+        }
+        document.body.classList.toggle("is-portrait", isPortrait);
+        if (orientSel) orientSel.value = docState.paperOrientation;
+      }
+
+      function isPhotoVisibleUnderFilter(photo) {
+        if (!photo || photo.hidden || !photo.src) return false;
+        if (docState.filterDate && docState.filterDate !== "all") {
+          const dk = photo.dateKey || "unknown";
+          if (dk !== docState.filterDate) return false;
+        }
+        return true;
+      }
+
+      function isRecordMatchingSearch(rec) {
+        const kw = String(docState.filterKeyword || "").trim().toLowerCase();
+        if (!kw) return true;
+        const hay = [rec.seqNo, rec.custNo, rec.formattedCustNo, rec.addr, rec.code, rec.pole].join(" ").toLowerCase();
+        return hay.includes(kw);
+      }
+
       function paginateOfflinePhotos(photos, layoutMode) {
         const list = (photos || []).filter(p => p && !p.hidden && p.src);
         if (!list.length) return [];
         if (layoutMode === "single") return list.map(p => [p]);
-        const splitAuto = (items) => {
+        const maxPerChunk = layoutMode === "grid4" ? 4 : 2;
+        const splitChunk = (items) => {
           const chunks = [];
           let buf = [];
           for (let i = 0; i < items.length; i++) {
@@ -4814,16 +5412,16 @@
               chunks.push([item]);
             } else {
               buf.push(item);
-              if (buf.length >= 2) { chunks.push(buf); buf = []; }
+              if (buf.length >= maxPerChunk) { chunks.push(buf); buf = []; }
             }
           }
           if (buf.length) chunks.push(buf);
           return chunks;
         };
         if (layoutMode === "first_solo" && list.length >= 3) {
-          return [[list[0]], ...splitAuto(list.slice(1))];
+          return [[list[0]], ...splitChunk(list.slice(1))];
         }
-        return splitAuto(list);
+        return splitChunk(list);
       }
 
       function sortOfflineRecords(records, sortBy) {
@@ -4853,28 +5451,73 @@
         return arr;
       }
 
-      function applyOfflineAutoRotate(enabled) {
-        if (lbl) lbl.classList.toggle("is-checked", enabled);
-        const rows = document.querySelectorAll(".batch-a4-photos-row");
-        rows.forEach(row => {
-          const isSingle = row.classList.contains("is-single");
+      function populateDateFilterOptions() {
+        if (!dateFilterSel) return;
+        const counts = new Map();
+        docState.records.forEach(r => {
+          (r.photos || []).forEach(p => {
+            if (!p.hidden && p.src) {
+              const dk = p.dateKey || "unknown";
+              counts.set(dk, (counts.get(dk) || 0) + 1);
+            }
+          });
+        });
+        const sortedKeys = Array.from(counts.keys()).sort((a, b) => {
+          if (a === "unknown") return 1;
+          if (b === "unknown") return -1;
+          return b.localeCompare(a);
+        });
+        const prev = docState.filterDate || "all";
+        let totalActive = 0;
+        counts.forEach(v => { totalActive += v; });
+        const opts = [\`<option value="all">全部日期 (\${totalActive})</option>\`];
+        sortedKeys.forEach(dk => {
+          const label = dk === "unknown" ? "未註記日期" : dk;
+          opts.push(\`<option value="\${esc(dk)}">\${esc(label)} (\${counts.get(dk)})</option>\`);
+        });
+        dateFilterSel.innerHTML = opts.join("");
+        if (prev !== "all" && !counts.has(prev)) {
+          docState.filterDate = "all";
+        }
+        dateFilterSel.value = docState.filterDate;
+      }
+
+      function applyOfflineTransforms(enabled) {
+        docState.autoRotate = Boolean(enabled);
+        if (lbl) lbl.classList.toggle("is-checked", docState.autoRotate);
+        document.querySelectorAll(".batch-a4-photos-row").forEach(row => {
           row.querySelectorAll(".batch-a4-photo-img-wrap").forEach(wrap => {
             const img = wrap.querySelector("img.batch-a4-photo-img");
             if (!img) return;
             const updateOne = () => {
               const nw = img.naturalWidth || 0;
               const nh = img.naturalHeight || 0;
-              const needsRotate = isSingle ? (nh > nw) : (nw > nh);
-              if (enabled && needsRotate && nw > 0 && nh > 0) {
-                const bw = Math.max(100, wrap.clientWidth - 8);
-                const bh = Math.max(100, wrap.clientHeight - 8);
+              if (!nw || !nh) return;
+              const manualRot = (((Number(img.dataset.rotation) || 0) % 360) + 360) % 360;
+              const manualSwap = (manualRot % 180) !== 0;
+              const effW = manualSwap ? nh : nw;
+              const effH = manualSwap ? nw : nh;
+              const bw = Math.max(40, wrap.clientWidth - 6);
+              const bh = Math.max(40, wrap.clientHeight - 6);
+              const needsAuto = Boolean(enabled) && effW !== effH && ((bw > bh) !== (effW > effH));
+              const totalDeg = (manualRot + (needsAuto ? 90 : 0)) % 360;
+
+              if (totalDeg === 90 || totalDeg === 270) {
                 const s = Math.min(bw / nh, bh / nw);
                 img.style.width = (nw * s).toFixed(1) + "px";
                 img.style.height = (nh * s).toFixed(1) + "px";
                 img.style.maxWidth = "none";
                 img.style.maxHeight = "none";
                 img.style.flex = "0 0 auto";
-                img.style.transform = "rotate(90deg)";
+                img.style.transform = \`rotate(\${totalDeg}deg)\`;
+                img.style.transformOrigin = "center center";
+              } else if (totalDeg === 180) {
+                img.style.width = "";
+                img.style.height = "";
+                img.style.maxWidth = "";
+                img.style.maxHeight = "";
+                img.style.flex = "";
+                img.style.transform = "rotate(180deg)";
                 img.style.transformOrigin = "center center";
               } else {
                 img.style.width = "";
@@ -4897,64 +5540,242 @@
         const pidAttr = esc(photo.id);
         const soloActive = photo.soloPage ? "is-active" : "";
         const soloLabel = photo.soloPage ? "✓ 獨佔滿版" : "🖼️ 獨佔";
+        const rot = (((Number(photo.rotation) || 0) % 360) + 360) % 360;
+        const rotActive = rot > 0 ? "is-active" : "";
+        const rotLabel = rot > 0 ? \`↻ \${rot}°\` : "↻";
+        const noteText = String(photo.note || "").trim();
+        const noteActive = noteText ? "is-active" : "";
+        const noteLabel = noteText ? "✎ 已註" : "✎ 備註";
+        const noteHtml = noteText
+          ? \`<div class="offline-photo-note">\${esc(noteText)}</div>\`
+          : "";
         return \`
           <div class="batch-a4-photo-box">
             <div class="offline-photo-ctrl no-print">
               <span class="offline-photo-idx">#\${visIdx + 1}</span>
               <button type="button" class="offline-ctrl-btn" data-act="prev" data-uid="\${uidAttr}" data-pid="\${pidAttr}" \${visIdx <= 0 ? "disabled" : ""} title="往前移一格">◀</button>
               <button type="button" class="offline-ctrl-btn" data-act="next" data-uid="\${uidAttr}" data-pid="\${pidAttr}" \${visIdx >= visTotal - 1 ? "disabled" : ""} title="往後移一格">▶</button>
+              <button type="button" class="offline-ctrl-btn is-rot \${rotActive}" data-act="rotate" data-uid="\${uidAttr}" data-pid="\${pidAttr}" title="順時針手動旋轉 90°">\${rotLabel}</button>
+              <button type="button" class="offline-ctrl-btn is-note \${noteActive}" data-act="note" data-uid="\${uidAttr}" data-pid="\${pidAttr}" title="編輯單張照片補註說明">\${noteLabel}</button>
               <button type="button" class="offline-ctrl-btn is-solo \${soloActive}" data-act="solo" data-uid="\${uidAttr}" data-pid="\${pidAttr}" title="切換此照片獨佔 A4 滿版一頁">\${soloLabel}</button>
               <button type="button" class="offline-ctrl-btn is-hide" data-act="hide" data-uid="\${uidAttr}" data-pid="\${pidAttr}" title="暫時略過不印（不刪原圖）">✕ 略過</button>
             </div>
-            <div class="batch-a4-photo-img-wrap"><img class="batch-a4-photo-img" src="\${photo.src}" alt="照片\${visIdx + 1}" /></div>
+            <div class="batch-a4-photo-img-wrap">
+              <img class="batch-a4-photo-img" src="\${esc(photo.src)}" data-uid="\${uidAttr}" data-pid="\${pidAttr}" data-rotation="\${rot}" alt="照片\${visIdx + 1}" title="點擊放大檢視" />
+            </div>
+            \${noteHtml}
           </div>
         \`;
       }
 
+      function renderCoverPagesHtml(summaryRows, coverPageCount, totalPages) {
+        if (!coverPageCount || !summaryRows.length) return "";
+        const rowsPerCover = docState.paperOrientation === "portrait" ? 22 : 13;
+        const customTitle = String(docState.reportTitle || "").trim();
+        const inspector = String(docState.inspectorName || "").trim();
+        const mainTitle = customTitle ? \`\${customTitle} — 彙整目錄總表\` : "現場拍照存證 — 彙整目錄總表";
+        const totalPhotosSum = summaryRows.reduce((acc, row) => acc + row.photoCount, 0);
+        const inspectorSpan = inspector ? \`<span>巡查人員：<strong>\${esc(inspector)}</strong></span>\` : "";
+        let html = "";
+        for (let cIdx = 0; cIdx < coverPageCount; cIdx++) {
+          const slice = summaryRows.slice(cIdx * rowsPerCover, (cIdx + 1) * rowsPerCover);
+          const rowsHtml = slice.map(row => \`
+            <tr class="batch-a4-cover-row" data-jump-uid="\${esc(row.rec.uid)}">
+              <td style="text-align:center;font-weight:700;">#\${esc(row.rec.seqNo)}</td>
+              <td style="font-weight:700;">\${esc(row.rec.formattedCustNo)}</td>
+              <td>\${esc(row.rec.addr)}</td>
+              <td>\${esc(row.rec.code)}\${row.rec.pole ? " (" + esc(row.rec.pole) + ")" : ""}</td>
+              <td style="text-align:center;">\${row.photoCount} 張</td>
+              <td>\${esc(row.dateSummary)}</td>
+              <td style="text-align:center;font-weight:700;color:#0f766e;">\${esc(row.pageRangeText)}</td>
+            </tr>
+          \`).join("");
+          html += \`
+            <div class="batch-a4-page batch-a4-cover-page">
+              <div class="batch-a4-header">
+                <div>
+                  <div class="batch-a4-title">\${esc(mainTitle)}</div>
+                  <div class="batch-a4-meta-row" style="margin-top:1.5mm;">
+                    <span>彙整戶數：<strong>\${summaryRows.length} 戶</strong></span>
+                    <span>總照片數：<strong>\${totalPhotosSum} 張</strong></span>
+                    \${inspectorSpan}
+                  </div>
+                </div>
+                <div style="text-align:right;font-size:9.5pt;color:#475569;">
+                  <div>\${esc(docState.headerDatePrefix)}：<strong>\${esc(docState.headerDateLabel)}</strong></div>
+                  <div style="font-size:9pt;color:#64748b;margin-top:1mm;">第 \${cIdx + 1} 頁 / 共 \${totalPages} 頁</div>
+                </div>
+              </div>
+              <div style="flex:1 1 0;min-height:0;overflow:hidden;">
+                <table class="batch-a4-cover-table">
+                  <thead>
+                    <tr>
+                      <th style="width:8%;text-align:center;">序號</th>
+                      <th style="width:14%;">電號</th>
+                      <th style="width:28%;">用電地址</th>
+                      <th style="width:20%;">圖號 / 桿名</th>
+                      <th style="width:8%;text-align:center;">張數</th>
+                      <th style="width:12%;">拍攝日期</th>
+                      <th style="width:10%;text-align:center;">頁碼</th>
+                    </tr>
+                  </thead>
+                  <tbody>\${rowsHtml}</tbody>
+                </table>
+              </div>
+            </div>
+          \`;
+        }
+        return html;
+      }
+
+      function renderTocSidebar(orderedAllRecs, summaryByUid) {
+        if (!tocListEl || !tocStatEl) return;
+        const activeCount = summaryByUid.size;
+        const totalCount = orderedAllRecs.length;
+        tocStatEl.textContent = \`\${activeCount}/\${totalCount} 戶\`;
+        tocListEl.innerHTML = orderedAllRecs.map(rec => {
+          const info = summaryByUid.get(rec.uid);
+          if (rec.hidden) {
+            return \`
+              <button type="button" class="offline-toc-item is-skipped" data-toc-restore="\${esc(rec.uid)}" title="點擊還原此戶">
+                <div class="offline-toc-item-main">
+                  <div class="offline-toc-item-title">#\${esc(rec.seqNo)} · \${esc(rec.formattedCustNo)}</div>
+                  <div class="offline-toc-item-sub">\${esc(rec.addr)}</div>
+                </div>
+                <span class="offline-toc-badge is-warn">已略過 ↺</span>
+              </button>
+            \`;
+          }
+          if (!info) return "";
+          return \`
+            <button type="button" class="offline-toc-item" data-toc-uid="\${esc(rec.uid)}" title="跳轉至第 \${esc(info.pageRangeText)}">
+              <div class="offline-toc-item-main">
+                <div class="offline-toc-item-title">#\${esc(rec.seqNo)} · \${esc(rec.formattedCustNo)}</div>
+                <div class="offline-toc-item-sub">\${esc(rec.addr)}</div>
+              </div>
+              <span class="offline-toc-badge">\${info.photoCount}張 · P\${info.startPage}</span>
+            </button>
+          \`;
+        }).join("");
+      }
+
+      function syncToolbarControls() {
+        if (sortSel) sortSel.value = docState.sortBy || "seq";
+        if (layoutSel) layoutSel.value = docState.layoutMode || "auto";
+        if (orientSel) orientSel.value = docState.paperOrientation || "landscape";
+        if (titleInput && titleInput.value !== (docState.reportTitle || "")) {
+          titleInput.value = docState.reportTitle || "";
+        }
+        if (inspectorInput && inspectorInput.value !== (docState.inspectorName || "")) {
+          inspectorInput.value = docState.inspectorName || "";
+        }
+        if (searchInput && searchInput.value !== (docState.filterKeyword || "")) {
+          searchInput.value = docState.filterKeyword || "";
+        }
+        if (coverChk) coverChk.checked = Boolean(docState.includeCover);
+        if (coverLbl) coverLbl.classList.toggle("is-checked", Boolean(docState.includeCover));
+        if (chk) chk.checked = Boolean(docState.autoRotate);
+        if (lbl) lbl.classList.toggle("is-checked", Boolean(docState.autoRotate));
+        const customTitle = String(docState.reportTitle || "").trim();
+        document.title = customTitle || "現場拍照存證報告";
+      }
+
       function renderOfflineReport() {
+        applyPaperOrientation(docState.paperOrientation);
+        populateDateFilterOptions();
+        syncToolbarControls();
+
         const orderedRecs = sortOfflineRecords(docState.records, docState.sortBy);
-        const pages = [];
-        let hiddenCount = 0;
+        const contentPages = [];
+        const activeRecordBlocks = [];
+        let hiddenPhotoCount = 0;
+        let hiddenRecCount = 0;
 
         orderedRecs.forEach((rec) => {
           const allRecPhotos = rec.photos || [];
-          hiddenCount += allRecPhotos.filter(p => p.hidden).length;
-          const visPhotos = allRecPhotos.filter(p => !p.hidden);
+          hiddenPhotoCount += allRecPhotos.filter(p => p.hidden).length;
+          if (rec.hidden) {
+            hiddenRecCount++;
+            return;
+          }
+          if (!isRecordMatchingSearch(rec)) return;
+
+          const visPhotos = allRecPhotos.filter(isPhotoVisibleUnderFilter);
           const visIndexMap = new Map(visPhotos.map((p, idx) => [p.id, idx]));
           const chunks = paginateOfflinePhotos(visPhotos, docState.layoutMode);
           if (!chunks.length) {
-            if (!allRecPhotos.length) {
-              pages.push({ rec, chunk: [], subIdx: 0, totalSub: 1, totalPhotos: 0, visTotal: 0, visIndexMap });
+            if (!allRecPhotos.length && docState.filterDate === "all") {
+              activeRecordBlocks.push({ rec, visPhotos: [], chunks: [[]], visIndexMap, isEmptyNoPhoto: true });
             }
             return;
           }
-          chunks.forEach((chunk, subIdx) => {
-            pages.push({
-              rec,
-              chunk,
-              subIdx,
-              totalSub: chunks.length,
-              totalPhotos: visPhotos.length,
-              visTotal: visPhotos.length,
-              visIndexMap
-            });
-          });
+          activeRecordBlocks.push({ rec, visPhotos, chunks, visIndexMap, isEmptyNoPhoto: false });
         });
 
-        if (restoreBtn) {
-          restoreBtn.hidden = hiddenCount === 0;
-          restoreBtn.textContent = \`👁️ 還原略過照片 (\${hiddenCount})\`;
-        }
-        if (sortSel) sortSel.value = docState.sortBy || "seq";
-        if (layoutSel) layoutSel.value = docState.layoutMode || "auto";
+        const rowsPerCover = docState.paperOrientation === "portrait" ? 22 : 13;
+        const coverPageCount = (docState.includeCover && activeRecordBlocks.length > 0)
+          ? Math.ceil(activeRecordBlocks.length / rowsPerCover)
+          : 0;
 
-        const totalPages = pages.length;
+        const summaryRows = [];
+        const summaryByUid = new Map();
+        let contentCursor = 0;
+        activeRecordBlocks.forEach((block) => {
+          const startPage = coverPageCount + contentCursor + 1;
+          const pageSpan = block.chunks.length;
+          const endPage = startPage + pageSpan - 1;
+          const pageRangeText = startPage === endPage ? \`第 \${startPage} 頁\` : \`第 \${startPage}~\${endPage} 頁\`;
+          const dateSet = Array.from(new Set(
+            block.visPhotos.map(p => p.dateKey).filter(k => k && k !== "unknown")
+          )).sort();
+          const dateSummary = dateSet.length ? dateSet.join("、") : "--";
+          const rowInfo = {
+            rec: block.rec,
+            photoCount: block.visPhotos.length,
+            startPage,
+            endPage,
+            pageRangeText,
+            dateSummary
+          };
+          summaryRows.push(rowInfo);
+          summaryByUid.set(block.rec.uid, rowInfo);
+
+          block.chunks.forEach((chunk, subIdx) => {
+            contentPages.push({
+              rec: block.rec,
+              chunk: block.isEmptyNoPhoto ? [] : chunk,
+              subIdx,
+              totalSub: block.chunks.length,
+              totalPhotos: block.visPhotos.length,
+              visTotal: block.visPhotos.length,
+              visIndexMap: block.visIndexMap
+            });
+          });
+          contentCursor += pageSpan;
+        });
+
+        const totalHidden = hiddenRecCount + hiddenPhotoCount;
+        if (restoreBtn) {
+          restoreBtn.hidden = totalHidden === 0;
+          const parts = [];
+          if (hiddenRecCount > 0) parts.push(\`\${hiddenRecCount}戶\`);
+          if (hiddenPhotoCount > 0) parts.push(\`\${hiddenPhotoCount}張\`);
+          restoreBtn.textContent = \`👁️ 還原略過 (\${parts.join("/")})\`;
+        }
+
+        renderTocSidebar(orderedRecs, summaryByUid);
+
+        const totalPages = coverPageCount + contentPages.length;
         if (!totalPages) {
-          wrapEl.innerHTML = '<div style="padding:40px;text-align:center;color:#64748b;font-weight:700;">目前所有照片皆已設為略過不印，可點擊上方「👁️ 還原略過照片」或「↩️ 回復預設」。</div>';
+          wrapEl.innerHTML = '<div style="padding:40px;text-align:center;color:#64748b;font-weight:700;">目前篩選條件或略過設定後無可列印的頁面，請調整日期／搜尋關鍵字，或點擊上方「👁️ 還原略過」／「↩️ 回復預設」。</div>';
           return;
         }
 
-        wrapEl.innerHTML = pages.map((item, globalIdx) => {
+        const customTitle = String(docState.reportTitle || "").trim();
+        const inspector = String(docState.inspectorName || "").trim();
+        const coverHtml = renderCoverPagesHtml(summaryRows, coverPageCount, totalPages);
+
+        const bodyHtml = contentPages.map((item, globalIdx) => {
           const { rec, chunk, subIdx, totalSub, totalPhotos, visTotal, visIndexMap } = item;
           let rowHtml = "";
           if (!chunk.length) {
@@ -4969,26 +5790,36 @@
             const p0 = chunk[0];
             rowHtml = \`<div class="batch-a4-photos-row is-single">\${renderPhotoBoxHtml(rec, p0, visIndexMap.get(p0.id) || 0, visTotal)}</div>\`;
           } else {
-            const p0 = chunk[0], p1 = chunk[1];
-            rowHtml = \`<div class="batch-a4-photos-row">\${renderPhotoBoxHtml(rec, p0, visIndexMap.get(p0.id) || 0, visTotal)}\${renderPhotoBoxHtml(rec, p1, visIndexMap.get(p1.id) || 1, visTotal)}</div>\`;
+            const rowCls = chunk.length > 2 ? "batch-a4-photos-row is-grid4" : "batch-a4-photos-row";
+            rowHtml = \`<div class="\${rowCls}">\${chunk.map((p, idx) => renderPhotoBoxHtml(rec, p, visIndexMap.get(p.id) ?? idx, visTotal)).join("")}</div>\`;
           }
           const subBadge = totalSub > 1
-            ? \` <span style="font-size:11pt;font-weight:600;color:#475569;">（第 \${subIdx + 1}/\${totalSub} 頁，共 \${totalPhotos} 張）</span>\`
+            ? \` <span style="font-size:10.5pt;font-weight:600;color:#475569;">（第 \${subIdx + 1}/\${totalSub} 頁，共 \${totalPhotos} 張）</span>\`
             : "";
+          const customTitleHtml = customTitle
+            ? \`<div class="batch-a4-custom-title">\${esc(customTitle)}</div>\`
+            : "";
+          const inspectorMeta = inspector
+            ? \`<span>巡查人員：<strong>\${esc(inspector)}</strong></span>\`
+            : "";
+          const pageNo = coverPageCount + globalIdx + 1;
           return \`
-            <div class="batch-a4-page">
+            <div class="batch-a4-page" data-uid="\${esc(rec.uid)}">
               <div class="batch-a4-header">
-                <div>
+                <div style="min-width:0;flex:1;">
+                  \${customTitleHtml}
                   <div class="batch-a4-title">現場拍照 #\${esc(rec.seqNo)}\${subBadge}</div>
-                  <div class="batch-a4-meta-row" style="margin-top:1.5mm;">
+                  <div class="batch-a4-meta-row" style="margin-top:1.2mm;">
                     <span>電號：<strong>\${esc(rec.formattedCustNo)}</strong></span>
                     <span>用電地址：<strong>\${esc(rec.addr)}</strong></span>
-                    <span>圖號/桿名：<strong>\${esc(rec.code)} \${rec.pole ? "(" + esc(rec.pole) + ")" : ""}</strong></span>
+                    <span>圖號/桿名：<strong>\${esc(rec.code)}\${rec.pole ? " (" + esc(rec.pole) + ")" : ""}</strong></span>
+                    \${inspectorMeta}
                   </div>
                 </div>
-                <div style="text-align:right;font-size:10pt;color:#475569;">
+                <div style="text-align:right;font-size:9.5pt;color:#475569;flex-shrink:0;">
                   <div>\${esc(docState.headerDatePrefix)}：<strong>\${esc(docState.headerDateLabel)}</strong></div>
-                  <div style="font-size:9pt;color:#64748b;margin-top:1mm;">第 \${globalIdx + 1} 頁 / 共 \${totalPages} 頁</div>
+                  <div style="font-size:9pt;color:#64748b;margin-top:0.8mm;">第 \${pageNo} 頁 / 共 \${totalPages} 頁</div>
+                  <button type="button" class="offline-skip-rec-btn no-print" data-act="hideRec" data-uid="\${esc(rec.uid)}" title="暫時略過此戶所有頁面">✕ 略過此戶</button>
                 </div>
               </div>
               \${rowHtml}
@@ -4996,28 +5827,132 @@
           \`;
         }).join("");
 
-        applyOfflineAutoRotate(Boolean(chk && chk.checked));
+        wrapEl.innerHTML = coverHtml + bodyHtml;
+        applyOfflineTransforms(docState.autoRotate);
+      }
+
+      function findPhotoRecord(uid, pid) {
+        const rec = docState.records.find(r => r.uid === uid);
+        if (!rec) return null;
+        const photo = (rec.photos || []).find(p => p.id === pid);
+        if (!photo) return null;
+        return { rec, photo };
+      }
+
+      function openLightbox(uid, pid) {
+        const found = findPhotoRecord(uid, pid);
+        if (!found || !lightboxEl || !lightboxImgEl) return;
+        activeLightboxTarget = { uid, pid };
+        const { rec, photo } = found;
+        const rot = (((Number(photo.rotation) || 0) % 360) + 360) % 360;
+        lightboxImgEl.src = photo.src;
+        lightboxImgEl.style.transform = rot ? \`rotate(\${rot}deg)\` : "";
+        lightboxImgEl.style.maxWidth = (rot % 180 !== 0) ? "66vh" : "86vw";
+        lightboxImgEl.style.maxHeight = (rot % 180 !== 0) ? "78vw" : "76vh";
+        if (lightboxMetaEl) {
+          lightboxMetaEl.textContent = \`#\${rec.seqNo} ｜ \${rec.formattedCustNo} ｜ \${rec.addr}\${photo.timeStr ? " ｜ " + photo.timeStr : ""}\`;
+        }
+        if (lightboxNoteEl) {
+          const note = String(photo.note || "").trim();
+          lightboxNoteEl.hidden = !note;
+          lightboxNoteEl.textContent = note ? \`備註：\${note}\` : "";
+        }
+        lightboxEl.hidden = false;
+      }
+
+      function closeLightbox() {
+        if (!lightboxEl) return;
+        lightboxEl.hidden = true;
+        activeLightboxTarget = null;
+      }
+
+      function openNoteModal(uid, pid) {
+        const found = findPhotoRecord(uid, pid);
+        if (!found || !noteModalEl || !noteInputEl) return;
+        activeNoteTarget = { uid, pid };
+        noteInputEl.value = found.photo.note || "";
+        noteModalEl.hidden = false;
+        setTimeout(() => noteInputEl.focus(), 20);
+      }
+
+      function closeNoteModal() {
+        if (!noteModalEl) return;
+        noteModalEl.hidden = true;
+        activeNoteTarget = null;
+      }
+
+      function saveEditedHtml() {
+        docState.autoRotate = Boolean(chk && chk.checked);
+        const clone = document.documentElement.cloneNode(true);
+        const cloneDataEl = clone.querySelector("#offlineInitialData");
+        if (cloneDataEl) {
+          cloneDataEl.textContent = JSON.stringify(docState)
+            .replace(/</g, "\\\\u003c")
+            .replace(/>/g, "\\\\u003e")
+            .replace(/&/g, "\\\\u0026")
+            .replace(/\\u2028/g, "\\\\u2028")
+            .replace(/\\u2029/g, "\\\\u2029");
+        }
+        const lb = clone.querySelector("#offlineLightbox");
+        if (lb) lb.setAttribute("hidden", "");
+        const nm = clone.querySelector("#offlineNoteModal");
+        if (nm) nm.setAttribute("hidden", "");
+        const tst = clone.querySelector("#offlineToast");
+        if (tst) tst.setAttribute("hidden", "");
+
+        const htmlStr = "<!DOCTYPE html>\\n" + clone.outerHTML;
+        const blob = new Blob([htmlStr], { type: "text/html;charset=utf-8" });
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, "0");
+        const stamp = \`\${now.getFullYear()}\${pad(now.getMonth() + 1)}\${pad(now.getDate())}_\${pad(now.getHours())}\${pad(now.getMinutes())}\`;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = \`現場拍照存證報告_已排版_\${stamp}.html\`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        showOfflineToast("已匯出目前排版 HTML，儲存至與 photos 資料夾同層即可延續編輯。");
       }
 
       wrapEl?.addEventListener("click", (e) => {
-        const btn = e.target.closest?.(".offline-ctrl-btn");
+        const coverRow = e.target.closest?.(".batch-a4-cover-row[data-jump-uid]");
+        if (coverRow) {
+          const targetPage = wrapEl.querySelector(\`.batch-a4-page[data-uid="\${CSS.escape(coverRow.dataset.jumpUid)}"]\`);
+          targetPage?.scrollIntoView({ behavior: "smooth", block: "start" });
+          return;
+        }
+        const imgEl = e.target.closest?.("img.batch-a4-photo-img");
+        if (imgEl && !e.target.closest?.(".offline-photo-ctrl")) {
+          openLightbox(imgEl.dataset.uid, imgEl.dataset.pid);
+          return;
+        }
+        const btn = e.target.closest?.(".offline-ctrl-btn, .offline-skip-rec-btn");
         if (!btn) return;
         const act = btn.dataset.act;
         const uid = btn.dataset.uid;
         const pid = btn.dataset.pid;
         const rec = docState.records.find(r => r.uid === uid);
         if (!rec) return;
-        if (act === "solo") {
+        if (act === "hideRec") {
+          rec.hidden = true;
+          renderOfflineReport();
+        } else if (act === "solo") {
           const target = rec.photos.find(p => p.id === pid);
           if (target) target.soloPage = !target.soloPage;
           renderOfflineReport();
+        } else if (act === "rotate") {
+          const target = rec.photos.find(p => p.id === pid);
+          if (target) target.rotation = ((Number(target.rotation) || 0) + 90) % 360;
+          renderOfflineReport();
+        } else if (act === "note") {
+          openNoteModal(uid, pid);
         } else if (act === "hide") {
           const target = rec.photos.find(p => p.id === pid);
           if (target) target.hidden = true;
           renderOfflineReport();
         } else if (act === "prev" || act === "next") {
           const visIndices = [];
-          rec.photos.forEach((p, i) => { if (!p.hidden) visIndices.push(i); });
+          rec.photos.forEach((p, i) => { if (isPhotoVisibleUnderFilter(p)) visIndices.push(i); });
           const curRawIdx = rec.photos.findIndex(p => p.id === pid);
           const pos = visIndices.indexOf(curRawIdx);
           if (pos < 0) return;
@@ -5031,6 +5966,38 @@
         }
       });
 
+      tocToggleBtn?.addEventListener("click", () => {
+        if (!workspaceEl) return;
+        const collapsed = workspaceEl.classList.toggle("is-toc-collapsed");
+        tocToggleBtn.classList.toggle("is-active", !collapsed);
+        setTimeout(() => applyOfflineTransforms(docState.autoRotate), 50);
+      });
+
+      tocListEl?.addEventListener("click", (e) => {
+        const restoreItem = e.target.closest?.("[data-toc-restore]");
+        if (restoreItem) {
+          const rec = docState.records.find(r => r.uid === restoreItem.dataset.tocRestore);
+          if (rec) {
+            rec.hidden = false;
+            renderOfflineReport();
+          }
+          return;
+        }
+        const jumpItem = e.target.closest?.("[data-toc-uid]");
+        if (jumpItem) {
+          const targetPage = wrapEl?.querySelector(\`.batch-a4-page[data-uid="\${CSS.escape(jumpItem.dataset.tocUid)}"]\`);
+          targetPage?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+
+      dateFilterSel?.addEventListener("change", () => {
+        docState.filterDate = dateFilterSel.value || "all";
+        renderOfflineReport();
+      });
+      searchInput?.addEventListener("input", () => {
+        docState.filterKeyword = searchInput.value || "";
+        renderOfflineReport();
+      });
       sortSel?.addEventListener("change", () => {
         docState.sortBy = sortSel.value;
         renderOfflineReport();
@@ -5039,18 +6006,92 @@
         docState.layoutMode = layoutSel.value;
         renderOfflineReport();
       });
+      orientSel?.addEventListener("change", () => {
+        docState.paperOrientation = orientSel.value === "portrait" ? "portrait" : "landscape";
+        renderOfflineReport();
+      });
+      titleInput?.addEventListener("input", () => {
+        docState.reportTitle = titleInput.value || "";
+        renderOfflineReport();
+      });
+      inspectorInput?.addEventListener("input", () => {
+        docState.inspectorName = inspectorInput.value || "";
+        renderOfflineReport();
+      });
+      coverChk?.addEventListener("change", () => {
+        docState.includeCover = Boolean(coverChk.checked);
+        renderOfflineReport();
+      });
       restoreBtn?.addEventListener("click", () => {
-        docState.records.forEach(r => (r.photos || []).forEach(p => { p.hidden = false; }));
+        docState.records.forEach(r => {
+          r.hidden = false;
+          (r.photos || []).forEach(p => { p.hidden = false; });
+        });
         renderOfflineReport();
       });
       resetBtn?.addEventListener("click", () => {
-        docState = cloneState(INITIAL_DATA);
-        if (chk) chk.checked = Boolean(docState.autoRotate);
+        docState = normalizeState(DEFAULT_STATE);
         renderOfflineReport();
       });
-      if (chk) {
-        chk.addEventListener("change", () => applyOfflineAutoRotate(chk.checked));
-      }
+      saveHtmlBtn?.addEventListener("click", saveEditedHtml);
+      chk?.addEventListener("change", () => applyOfflineTransforms(chk.checked));
+
+      lightboxCloseBtn?.addEventListener("click", closeLightbox);
+      lightboxEl?.addEventListener("click", (e) => {
+        if (e.target === lightboxEl || e.target.classList.contains("offline-lightbox-stage")) {
+          closeLightbox();
+        }
+      });
+      lightboxRotateBtn?.addEventListener("click", () => {
+        if (!activeLightboxTarget) return;
+        const found = findPhotoRecord(activeLightboxTarget.uid, activeLightboxTarget.pid);
+        if (!found) return;
+        found.photo.rotation = ((Number(found.photo.rotation) || 0) + 90) % 360;
+        renderOfflineReport();
+        openLightbox(activeLightboxTarget.uid, activeLightboxTarget.pid);
+      });
+      lightboxNoteBtn?.addEventListener("click", () => {
+        if (!activeLightboxTarget) return;
+        openNoteModal(activeLightboxTarget.uid, activeLightboxTarget.pid);
+      });
+
+      noteSaveBtn?.addEventListener("click", () => {
+        if (!activeNoteTarget || !noteInputEl) return;
+        const found = findPhotoRecord(activeNoteTarget.uid, activeNoteTarget.pid);
+        if (found) {
+          found.photo.note = noteInputEl.value.trim();
+          renderOfflineReport();
+          if (activeLightboxTarget && activeLightboxTarget.uid === found.rec.uid && activeLightboxTarget.pid === found.photo.id && lightboxEl && !lightboxEl.hidden) {
+            openLightbox(found.rec.uid, found.photo.id);
+          }
+        }
+        closeNoteModal();
+      });
+      noteClearBtn?.addEventListener("click", () => {
+        if (noteInputEl) noteInputEl.value = "";
+        noteSaveBtn?.click();
+      });
+      noteCancelBtn?.addEventListener("click", closeNoteModal);
+      noteModalEl?.addEventListener("click", (e) => {
+        if (e.target === noteModalEl) closeNoteModal();
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (noteModalEl && !noteModalEl.hidden) { closeNoteModal(); return; }
+          if (lightboxEl && !lightboxEl.hidden) { closeLightbox(); return; }
+        }
+      });
+
+      let resizeTimer = null;
+      window.addEventListener("resize", () => {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => applyOfflineTransforms(docState.autoRotate), 120);
+      });
+      window.addEventListener("beforeprint", () => {
+        applyPaperOrientation(docState.paperOrientation);
+        applyOfflineTransforms(docState.autoRotate);
+      });
 
       renderOfflineReport();
     })();
