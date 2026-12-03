@@ -4282,6 +4282,7 @@
 
       const photoCsvRows = [["序號", "電號", "地址", "圖號座標", "桿名", "照片類別", "照片檔名", "拍攝時間"]];
       const archivedFileMap = new Map();
+      const rawPhotosByUid = new Map();
 
       for (const record of filtered.records) {
         const list = photosByUid.get(record.uid) || [];
@@ -4308,11 +4309,17 @@
           photosFolder.file(fileName, outBlob, { compression: "STORE" });
           photoCsvRows.push([seq, custNo, record.addr || "", record.code || "", record.pole || "", typeLabel, fileName, photo.timeStr || ""]);
           srcUrls.push({
+            id: photo.id || `${record.uid}_${pIdx}`,
             src: "photos/" + encodeURIComponent(fileName),
             soloPage: Boolean(photo.soloPage || photo.meta?.soloPage),
+            createdAt: Number(photo.createdAt || photo.meta?.createdAt || 0),
+            timeStr: photo.timeStr || photo.meta?.timeStr || "",
             meta: photo.meta
           });
         }
+        rawPhotosByUid.set(record.uid, srcUrls.map(({ id, src, soloPage, createdAt, timeStr }) => ({
+          id, src, soloPage, createdAt, timeStr
+        })));
         const pagedSrcs = paginateRecordPhotos(srcUrls, filtered.layoutMode)
           .map(grp => grp.map(item => item.src));
         archivedFileMap.set(record.uid, { chunks: pagedSrcs });
@@ -4322,7 +4329,9 @@
         headerDatePrefix: filtered.headerDatePrefix,
         headerDateLabel: filtered.headerDateLabel,
         scopeLabel: filtered.scopeLabel,
-        layoutMode: filtered.layoutMode
+        sortBy: filtered.sortBy,
+        layoutMode: filtered.layoutMode,
+        rawPhotosByUid
       });
       zip.file("現場拍照存證報告.html", offlineHtml, { compression: "DEFLATE", compressionOptions: { level: 6 } });
 
@@ -4364,6 +4373,59 @@
       ? `<span class="offline-scope-tag">📅 範圍：${escapeHtml(options.scopeLabel)}</span>`
       : "";
 
+    const rawPhotosMap = options.rawPhotosByUid instanceof Map ? options.rawPhotosByUid : null;
+    const initialRecords = (records || []).map((r, origIdx) => {
+      let photos = [];
+      if (rawPhotosMap && rawPhotosMap.has(r.uid)) {
+        photos = (rawPhotosMap.get(r.uid) || []).map((p, idx) => ({
+          id: p.id || `${r.uid}_${idx}`,
+          src: p.src,
+          soloPage: Boolean(p.soloPage),
+          createdAt: Number(p.createdAt) || 0,
+          timeStr: p.timeStr || "",
+          hidden: false
+        }));
+      } else if (archivedFileMap instanceof Map) {
+        const val = archivedFileMap.get(r.uid);
+        const flat = Array.isArray(val)
+          ? val
+          : (val && Array.isArray(val.chunks) ? val.chunks.flat() : []);
+        photos = flat.map((item, idx) => ({
+          id: `${r.uid}_${idx}`,
+          src: typeof item === "string" ? item : item?.src,
+          soloPage: false,
+          createdAt: 0,
+          timeStr: "",
+          hidden: false
+        })).filter(p => Boolean(p.src));
+      }
+      return {
+        uid: r.uid || `rec_${origIdx}`,
+        origIdx,
+        seqNo: r.seqNo || (origIdx + 1),
+        custNo: r.custNo || "",
+        formattedCustNo: formatCustNo(r.custNo) || "--",
+        addr: r.addr || "--",
+        code: r.code || "--",
+        pole: r.pole || "",
+        photos
+      };
+    });
+
+    const safeJsonForHtml = JSON.stringify({
+      records: initialRecords,
+      headerDatePrefix: options.headerDatePrefix || "日期",
+      headerDateLabel: options.headerDateLabel || formatDateKeySlash(getTodayLocalDateKey()),
+      sortBy: options.sortBy || "seq",
+      layoutMode: options.layoutMode || "auto",
+      autoRotate: Boolean(state.a4AutoRotate)
+    })
+      .replace(/</g, "\\u003c")
+      .replace(/>/g, "\\u003e")
+      .replace(/&/g, "\\u0026")
+      .replace(/\u2028/g, "\\u2028")
+      .replace(/\u2029/g, "\\u2029");
+
     return `<!DOCTYPE html>
 <html lang="zh-TW">
 <head>
@@ -4385,29 +4447,68 @@
     .no-print {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px;
       align-items: center;
       justify-content: flex-end;
       margin-bottom: 16px;
       position: sticky;
-      top: 12px;
+      top: 10px;
       z-index: 1000;
+    }
+    .offline-select-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 20px;
+      padding: 5px 10px;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #334155;
+      box-shadow: 0 3px 8px rgba(0,0,0,0.08);
+    }
+    .offline-select-chip select {
+      border: none;
+      background: transparent;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #0f766e;
+      outline: none;
+      cursor: pointer;
+    }
+    .offline-tool-btn {
+      background: #ffffff;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+      border-radius: 20px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 3px 8px rgba(0,0,0,0.08);
+    }
+    .offline-tool-btn:hover { background: #f8fafc; border-color: #94a3b8; }
+    .offline-tool-btn.is-warn {
+      background: #fffbeb;
+      border-color: #fcd34d;
+      color: #92400e;
     }
     .offline-rotate-toggle {
       position: relative;
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 8px 14px;
+      padding: 7px 13px;
       background: #ffffff;
       border: 1px solid #cbd5e1;
       border-radius: 20px;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 700;
       color: #334155;
       cursor: pointer;
       user-select: none;
-      box-shadow: 0 3px 8px rgba(0,0,0,0.1);
+      box-shadow: 0 3px 8px rgba(0,0,0,0.08);
     }
     .offline-rotate-toggle.is-checked {
       background: #f0fdfa;
@@ -4451,8 +4552,8 @@
       color: #ffffff;
       border: none;
       border-radius: 20px;
-      padding: 10px 22px;
-      font-size: 14px;
+      padding: 9px 20px;
+      font-size: 13.5px;
       font-weight: 700;
       cursor: pointer;
       box-shadow: 0 4px 10px rgba(0,0,0,0.15);
@@ -4522,6 +4623,7 @@
       grid-template-columns: 1fr;
     }
     .batch-a4-photo-box {
+      position: relative;
       border: 1px solid #cbd5e1;
       border-radius: 4px;
       background: #f8fafc;
@@ -4532,6 +4634,47 @@
       height: 100%;
       min-height: 0;
       box-sizing: border-box;
+    }
+    .offline-photo-ctrl {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(4px);
+      padding: 4px 6px;
+      border-radius: 999px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+    }
+    .offline-photo-idx {
+      color: #e2e8f0;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 0 5px 0 4px;
+    }
+    .offline-ctrl-btn {
+      background: rgba(255, 255, 255, 0.14);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      cursor: pointer;
+      line-height: 1.3;
+    }
+    .offline-ctrl-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.28); }
+    .offline-ctrl-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+    .offline-ctrl-btn.is-solo.is-active {
+      background: #0284c7;
+      border-color: #38bdf8;
+    }
+    .offline-ctrl-btn.is-hide:hover {
+      background: rgba(220, 38, 38, 0.85);
+      border-color: #fca5a5;
     }
     .batch-a4-photo-img-wrap {
       width: 100%;
@@ -4562,7 +4705,7 @@
       border: 1px solid #bae6fd;
       padding: 6px 12px;
       border-radius: 999px;
-      font-size: 13px;
+      font-size: 12.5px;
       font-weight: 700;
     }
     @media print {
@@ -4572,7 +4715,8 @@
         margin: 0 !important;
         width: 297mm !important;
       }
-      .no-print {
+      .no-print,
+      .offline-photo-ctrl {
         display: none !important;
       }
       .report-wrap {
@@ -4605,6 +4749,25 @@
 <body>
   <div class="no-print">
     ${scopeTagHtml}
+    <label class="offline-select-chip" title="切換報告電表頁次排序">
+      <span>排序</span>
+      <select id="offlineSortSelect">
+        <option value="seq" ${options.sortBy === "seq" || !options.sortBy ? "selected" : ""}>清單原編號</option>
+        <option value="photo_asc" ${options.sortBy === "photo_asc" ? "selected" : ""}>先拍先印</option>
+        <option value="photo_desc" ${options.sortBy === "photo_desc" ? "selected" : ""}>後拍先印</option>
+        <option value="custNo" ${options.sortBy === "custNo" ? "selected" : ""}>依電號</option>
+      </select>
+    </label>
+    <label class="offline-select-chip" title="切換整批照片分頁版型">
+      <span>排版</span>
+      <select id="offlineLayoutSelect">
+        <option value="auto" ${options.layoutMode === "auto" || !options.layoutMode ? "selected" : ""}>標準 2 張/頁</option>
+        <option value="first_solo" ${options.layoutMode === "first_solo" ? "selected" : ""}>首張滿版 (1+2)</option>
+        <option value="single" ${options.layoutMode === "single" ? "selected" : ""}>全部 1 張/頁</option>
+      </select>
+    </label>
+    <button type="button" class="offline-tool-btn is-warn" id="offlineRestoreHiddenBtn" hidden>👁️ 還原略過照片 (0)</button>
+    <button type="button" class="offline-tool-btn" id="offlineResetBtn" title="回復為匯出時的初始順序與排版">↩️ 回復預設</button>
     <label class="offline-rotate-toggle ${state.a4AutoRotate ? 'is-checked' : ''}" id="offlineRotateLabel" title="自動依格位方向轉向放大：雙照時橫拍轉直、單照時直拍轉橫">
       <input type="checkbox" id="offlineAutoRotateChk" ${state.a4AutoRotate ? 'checked' : ''} />
       <span class="offline-rotate-switch" aria-hidden="true"></span>
@@ -4612,13 +4775,84 @@
     </label>
     <button class="print-btn" onclick="window.print()">🖨️ 一鍵列印 A4 存證報告 / 另存 PDF</button>
   </div>
-  <div class="report-wrap">
+  <div class="report-wrap" id="offlineReportWrap">
     ${pagesHtml}
   </div>
   <script>
     (function() {
+      const INITIAL_DATA = ${safeJsonForHtml};
+      const cloneState = (obj) => JSON.parse(JSON.stringify(obj));
+      let docState = cloneState(INITIAL_DATA);
+
+      const wrapEl = document.getElementById("offlineReportWrap");
+      const sortSel = document.getElementById("offlineSortSelect");
+      const layoutSel = document.getElementById("offlineLayoutSelect");
+      const restoreBtn = document.getElementById("offlineRestoreHiddenBtn");
+      const resetBtn = document.getElementById("offlineResetBtn");
       const chk = document.getElementById("offlineAutoRotateChk");
       const lbl = document.getElementById("offlineRotateLabel");
+
+      function esc(str) {
+        return String(str == null ? "" : str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function paginateOfflinePhotos(photos, layoutMode) {
+        const list = (photos || []).filter(p => p && !p.hidden && p.src);
+        if (!list.length) return [];
+        if (layoutMode === "single") return list.map(p => [p]);
+        const splitAuto = (items) => {
+          const chunks = [];
+          let buf = [];
+          for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            if (item.soloPage) {
+              if (buf.length) { chunks.push(buf); buf = []; }
+              chunks.push([item]);
+            } else {
+              buf.push(item);
+              if (buf.length >= 2) { chunks.push(buf); buf = []; }
+            }
+          }
+          if (buf.length) chunks.push(buf);
+          return chunks;
+        };
+        if (layoutMode === "first_solo" && list.length >= 3) {
+          return [[list[0]], ...splitAuto(list.slice(1))];
+        }
+        return splitAuto(list);
+      }
+
+      function sortOfflineRecords(records, sortBy) {
+        const arr = [...(records || [])];
+        if (sortBy === "photo_asc" || sortBy === "photo_desc") {
+          const getTime = (rec) => {
+            const times = (rec.photos || []).filter(p => !p.hidden).map(p => Number(p.createdAt) || 0).filter(t => t > 0);
+            if (!times.length) return null;
+            return sortBy === "photo_asc" ? Math.min(...times) : Math.max(...times);
+          };
+          arr.sort((a, b) => {
+            const ta = getTime(a), tb = getTime(b);
+            if (ta !== null && tb !== null && ta !== tb) return sortBy === "photo_asc" ? (ta - tb) : (tb - ta);
+            if (ta !== null && tb === null) return -1;
+            if (ta === null && tb !== null) return 1;
+            return (Number(a.seqNo) || a.origIdx) - (Number(b.seqNo) || b.origIdx);
+          });
+        } else if (sortBy === "custNo") {
+          arr.sort((a, b) => {
+            const cmp = String(a.custNo || "").localeCompare(String(b.custNo || ""), "zh-Hant", { numeric: true });
+            if (cmp !== 0) return cmp;
+            return (Number(a.seqNo) || a.origIdx) - (Number(b.seqNo) || b.origIdx);
+          });
+        } else {
+          arr.sort((a, b) => a.origIdx - b.origIdx);
+        }
+        return arr;
+      }
+
       function applyOfflineAutoRotate(enabled) {
         if (lbl) lbl.classList.toggle("is-checked", enabled);
         const rows = document.querySelectorAll(".batch-a4-photos-row");
@@ -4657,10 +4891,168 @@
           });
         });
       }
+
+      function renderPhotoBoxHtml(rec, photo, visIdx, visTotal) {
+        const uidAttr = esc(rec.uid);
+        const pidAttr = esc(photo.id);
+        const soloActive = photo.soloPage ? "is-active" : "";
+        const soloLabel = photo.soloPage ? "✓ 獨佔滿版" : "🖼️ 獨佔";
+        return \`
+          <div class="batch-a4-photo-box">
+            <div class="offline-photo-ctrl no-print">
+              <span class="offline-photo-idx">#\${visIdx + 1}</span>
+              <button type="button" class="offline-ctrl-btn" data-act="prev" data-uid="\${uidAttr}" data-pid="\${pidAttr}" \${visIdx <= 0 ? "disabled" : ""} title="往前移一格">◀</button>
+              <button type="button" class="offline-ctrl-btn" data-act="next" data-uid="\${uidAttr}" data-pid="\${pidAttr}" \${visIdx >= visTotal - 1 ? "disabled" : ""} title="往後移一格">▶</button>
+              <button type="button" class="offline-ctrl-btn is-solo \${soloActive}" data-act="solo" data-uid="\${uidAttr}" data-pid="\${pidAttr}" title="切換此照片獨佔 A4 滿版一頁">\${soloLabel}</button>
+              <button type="button" class="offline-ctrl-btn is-hide" data-act="hide" data-uid="\${uidAttr}" data-pid="\${pidAttr}" title="暫時略過不印（不刪原圖）">✕ 略過</button>
+            </div>
+            <div class="batch-a4-photo-img-wrap"><img class="batch-a4-photo-img" src="\${photo.src}" alt="照片\${visIdx + 1}" /></div>
+          </div>
+        \`;
+      }
+
+      function renderOfflineReport() {
+        const orderedRecs = sortOfflineRecords(docState.records, docState.sortBy);
+        const pages = [];
+        let hiddenCount = 0;
+
+        orderedRecs.forEach((rec) => {
+          const allRecPhotos = rec.photos || [];
+          hiddenCount += allRecPhotos.filter(p => p.hidden).length;
+          const visPhotos = allRecPhotos.filter(p => !p.hidden);
+          const visIndexMap = new Map(visPhotos.map((p, idx) => [p.id, idx]));
+          const chunks = paginateOfflinePhotos(visPhotos, docState.layoutMode);
+          if (!chunks.length) {
+            if (!allRecPhotos.length) {
+              pages.push({ rec, chunk: [], subIdx: 0, totalSub: 1, totalPhotos: 0, visTotal: 0, visIndexMap });
+            }
+            return;
+          }
+          chunks.forEach((chunk, subIdx) => {
+            pages.push({
+              rec,
+              chunk,
+              subIdx,
+              totalSub: chunks.length,
+              totalPhotos: visPhotos.length,
+              visTotal: visPhotos.length,
+              visIndexMap
+            });
+          });
+        });
+
+        if (restoreBtn) {
+          restoreBtn.hidden = hiddenCount === 0;
+          restoreBtn.textContent = \`👁️ 還原略過照片 (\${hiddenCount})\`;
+        }
+        if (sortSel) sortSel.value = docState.sortBy || "seq";
+        if (layoutSel) layoutSel.value = docState.layoutMode || "auto";
+
+        const totalPages = pages.length;
+        if (!totalPages) {
+          wrapEl.innerHTML = '<div style="padding:40px;text-align:center;color:#64748b;font-weight:700;">目前所有照片皆已設為略過不印，可點擊上方「👁️ 還原略過照片」或「↩️ 回復預設」。</div>';
+          return;
+        }
+
+        wrapEl.innerHTML = pages.map((item, globalIdx) => {
+          const { rec, chunk, subIdx, totalSub, totalPhotos, visTotal, visIndexMap } = item;
+          let rowHtml = "";
+          if (!chunk.length) {
+            rowHtml = \`
+              <div class="batch-a4-photos-row is-single">
+                <div class="batch-a4-photo-box is-empty-status" style="flex-direction:column;justify-content:center;align-items:center;background:#f8fafc;gap:8px;text-align:center;">
+                  <div style="font-size:16pt;font-weight:700;color:#64748b;">無拍照記錄</div>
+                </div>
+              </div>
+            \`;
+          } else if (chunk.length === 1) {
+            const p0 = chunk[0];
+            rowHtml = \`<div class="batch-a4-photos-row is-single">\${renderPhotoBoxHtml(rec, p0, visIndexMap.get(p0.id) || 0, visTotal)}</div>\`;
+          } else {
+            const p0 = chunk[0], p1 = chunk[1];
+            rowHtml = \`<div class="batch-a4-photos-row">\${renderPhotoBoxHtml(rec, p0, visIndexMap.get(p0.id) || 0, visTotal)}\${renderPhotoBoxHtml(rec, p1, visIndexMap.get(p1.id) || 1, visTotal)}</div>\`;
+          }
+          const subBadge = totalSub > 1
+            ? \` <span style="font-size:11pt;font-weight:600;color:#475569;">（第 \${subIdx + 1}/\${totalSub} 頁，共 \${totalPhotos} 張）</span>\`
+            : "";
+          return \`
+            <div class="batch-a4-page">
+              <div class="batch-a4-header">
+                <div>
+                  <div class="batch-a4-title">現場拍照 #\${esc(rec.seqNo)}\${subBadge}</div>
+                  <div class="batch-a4-meta-row" style="margin-top:1.5mm;">
+                    <span>電號：<strong>\${esc(rec.formattedCustNo)}</strong></span>
+                    <span>用電地址：<strong>\${esc(rec.addr)}</strong></span>
+                    <span>圖號/桿名：<strong>\${esc(rec.code)} \${rec.pole ? "(" + esc(rec.pole) + ")" : ""}</strong></span>
+                  </div>
+                </div>
+                <div style="text-align:right;font-size:10pt;color:#475569;">
+                  <div>\${esc(docState.headerDatePrefix)}：<strong>\${esc(docState.headerDateLabel)}</strong></div>
+                  <div style="font-size:9pt;color:#64748b;margin-top:1mm;">第 \${globalIdx + 1} 頁 / 共 \${totalPages} 頁</div>
+                </div>
+              </div>
+              \${rowHtml}
+            </div>
+          \`;
+        }).join("");
+
+        applyOfflineAutoRotate(Boolean(chk && chk.checked));
+      }
+
+      wrapEl?.addEventListener("click", (e) => {
+        const btn = e.target.closest?.(".offline-ctrl-btn");
+        if (!btn) return;
+        const act = btn.dataset.act;
+        const uid = btn.dataset.uid;
+        const pid = btn.dataset.pid;
+        const rec = docState.records.find(r => r.uid === uid);
+        if (!rec) return;
+        if (act === "solo") {
+          const target = rec.photos.find(p => p.id === pid);
+          if (target) target.soloPage = !target.soloPage;
+          renderOfflineReport();
+        } else if (act === "hide") {
+          const target = rec.photos.find(p => p.id === pid);
+          if (target) target.hidden = true;
+          renderOfflineReport();
+        } else if (act === "prev" || act === "next") {
+          const visIndices = [];
+          rec.photos.forEach((p, i) => { if (!p.hidden) visIndices.push(i); });
+          const curRawIdx = rec.photos.findIndex(p => p.id === pid);
+          const pos = visIndices.indexOf(curRawIdx);
+          if (pos < 0) return;
+          const targetPos = act === "prev" ? pos - 1 : pos + 1;
+          if (targetPos < 0 || targetPos >= visIndices.length) return;
+          const swapRawIdx = visIndices[targetPos];
+          const tmp = rec.photos[curRawIdx];
+          rec.photos[curRawIdx] = rec.photos[swapRawIdx];
+          rec.photos[swapRawIdx] = tmp;
+          renderOfflineReport();
+        }
+      });
+
+      sortSel?.addEventListener("change", () => {
+        docState.sortBy = sortSel.value;
+        renderOfflineReport();
+      });
+      layoutSel?.addEventListener("change", () => {
+        docState.layoutMode = layoutSel.value;
+        renderOfflineReport();
+      });
+      restoreBtn?.addEventListener("click", () => {
+        docState.records.forEach(r => (r.photos || []).forEach(p => { p.hidden = false; }));
+        renderOfflineReport();
+      });
+      resetBtn?.addEventListener("click", () => {
+        docState = cloneState(INITIAL_DATA);
+        if (chk) chk.checked = Boolean(docState.autoRotate);
+        renderOfflineReport();
+      });
       if (chk) {
         chk.addEventListener("change", () => applyOfflineAutoRotate(chk.checked));
-        applyOfflineAutoRotate(chk.checked);
       }
+
+      renderOfflineReport();
     })();
   </script>
 </body>
