@@ -4988,14 +4988,17 @@
       width: 100%;
       border-collapse: collapse;
       font-size: 9pt;
+      line-height: 1.28;
       margin-top: 1.5mm;
+      table-layout: fixed;
     }
     .batch-a4-cover-table th,
     .batch-a4-cover-table td {
       border: 1px solid #cbd5e1;
-      padding: 4px 6px;
+      padding: 3px 5px;
       text-align: left;
       vertical-align: middle;
+      word-break: break-word;
     }
     .batch-a4-cover-table th {
       background: #f0fdfa;
@@ -5043,6 +5046,8 @@
       align-items: center;
       justify-content: center;
       overflow: hidden;
+      position: relative;
+      user-select: none;
     }
     .offline-lightbox-img {
       max-width: 86vw;
@@ -5051,6 +5056,10 @@
       border-radius: 6px;
       box-shadow: 0 12px 36px rgba(0,0,0,0.45);
       background: #ffffff;
+      user-select: none;
+      -webkit-user-drag: none;
+      transform-origin: center center;
+      cursor: zoom-in;
     }
     .offline-lightbox-bar {
       display: flex;
@@ -5282,12 +5291,15 @@
   </div>
 
   <div class="offline-lightbox no-print" id="offlineLightbox" hidden role="dialog" aria-modal="true" aria-label="相片放大檢視">
-    <div class="offline-lightbox-stage">
-      <img class="offline-lightbox-img" id="offlineLightboxImg" src="" alt="放大檢視" />
+    <div class="offline-lightbox-stage" id="offlineLightboxStage">
+      <img class="offline-lightbox-img" id="offlineLightboxImg" src="" alt="放大檢視" draggable="false" />
     </div>
     <div class="offline-lightbox-bar">
       <span class="offline-lightbox-meta" id="offlineLightboxMeta"></span>
       <span class="offline-lightbox-note" id="offlineLightboxNote" hidden></span>
+      <button type="button" class="offline-ctrl-btn" id="offlineLightboxZoomOutBtn" title="縮小 (-)">－</button>
+      <button type="button" class="offline-ctrl-btn" id="offlineLightboxZoomResetBtn" title="重設縮放 100% (0)">100%</button>
+      <button type="button" class="offline-ctrl-btn" id="offlineLightboxZoomInBtn" title="放大 (+)；支援滑鼠滾輪縮放、拖曳平移">＋</button>
       <button type="button" class="offline-ctrl-btn" id="offlineLightboxRotateBtn">↻ 旋轉 90°</button>
       <button type="button" class="offline-ctrl-btn" id="offlineLightboxNoteBtn">✎ 編輯備註</button>
       <button type="button" class="offline-ctrl-btn is-hide" id="offlineLightboxCloseBtn">✕ 關閉 (ESC)</button>
@@ -5377,9 +5389,13 @@
       const lbl = document.getElementById("offlineRotateLabel");
 
       const lightboxEl = document.getElementById("offlineLightbox");
+      const lightboxStageEl = document.getElementById("offlineLightboxStage");
       const lightboxImgEl = document.getElementById("offlineLightboxImg");
       const lightboxMetaEl = document.getElementById("offlineLightboxMeta");
       const lightboxNoteEl = document.getElementById("offlineLightboxNote");
+      const lightboxZoomOutBtn = document.getElementById("offlineLightboxZoomOutBtn");
+      const lightboxZoomResetBtn = document.getElementById("offlineLightboxZoomResetBtn");
+      const lightboxZoomInBtn = document.getElementById("offlineLightboxZoomInBtn");
       const lightboxRotateBtn = document.getElementById("offlineLightboxRotateBtn");
       const lightboxNoteBtn = document.getElementById("offlineLightboxNoteBtn");
       const lightboxCloseBtn = document.getElementById("offlineLightboxCloseBtn");
@@ -5394,6 +5410,15 @@
       let activeLightboxTarget = null;
       let activeNoteTarget = null;
       let toastTimer = null;
+      let lbZoom = 1;
+      let lbPanX = 0;
+      let lbPanY = 0;
+      let lbDragging = false;
+      let lbDidDrag = false;
+      let lbDragStartX = 0;
+      let lbDragStartY = 0;
+      let lbDragBasePanX = 0;
+      let lbDragBasePanY = 0;
 
       if (window.innerWidth < 1280 && workspaceEl && tocToggleBtn) {
         workspaceEl.classList.add("is-toc-collapsed");
@@ -5615,17 +5640,49 @@
         \`;
       }
 
-      function renderCoverPagesHtml(summaryRows, coverPageCount, totalPages) {
-        if (!coverPageCount || !summaryRows.length) return "";
-        const rowsPerCover = docState.paperOrientation === "portrait" ? 22 : 13;
+      function calcTextVisualLen(str) {
+        let len = 0;
+        const s = String(str || "");
+        for (let i = 0; i < s.length; i++) {
+          len += s.charCodeAt(i) > 255 ? 1 : 0.55;
+        }
+        return len;
+      }
+
+      function paginateCoverBlocks(blocks, isPortrait) {
+        if (!blocks || !blocks.length) return [];
+        const addrCap = isPortrait ? 18 : 28;
+        const codeCap = isPortrait ? 13 : 20;
+        const budget = isPortrait ? 34.5 : 22.5;
+        const pages = [];
+        let cur = [];
+        let used = 0;
+        blocks.forEach((b) => {
+          const rec = b.rec || {};
+          const addrLines = Math.max(1, Math.ceil(calcTextVisualLen(rec.addr) / addrCap));
+          const codeStr = String(rec.code || "") + (rec.pole ? " (" + rec.pole + ")" : "");
+          const codeLines = Math.max(1, Math.ceil(calcTextVisualLen(codeStr) / codeCap));
+          const cost = 1 + (Math.max(addrLines, codeLines) - 1) * 0.65;
+          if (cur.length > 0 && used + cost > budget) {
+            pages.push(cur);
+            cur = [];
+            used = 0;
+          }
+          cur.push(b);
+          used += cost;
+        });
+        if (cur.length) pages.push(cur);
+        return pages;
+      }
+
+      function renderCoverPagesHtml(summaryPageChunks, totalRecordsCount, totalPhotosSum, totalPages) {
+        const coverPageCount = (summaryPageChunks || []).length;
+        if (!coverPageCount) return "";
         const customTitle = String(docState.reportTitle || "").trim();
         const inspector = String(docState.inspectorName || "").trim();
         const mainTitle = customTitle ? \`\${customTitle} — 彙整目錄總表\` : "現場拍照存證 — 彙整目錄總表";
-        const totalPhotosSum = summaryRows.reduce((acc, row) => acc + row.photoCount, 0);
         const inspectorSpan = inspector ? \`<span>巡查人員：<strong>\${esc(inspector)}</strong></span>\` : "";
-        let html = "";
-        for (let cIdx = 0; cIdx < coverPageCount; cIdx++) {
-          const slice = summaryRows.slice(cIdx * rowsPerCover, (cIdx + 1) * rowsPerCover);
+        return summaryPageChunks.map((slice, cIdx) => {
           const rowsHtml = slice.map(row => \`
             <tr class="batch-a4-cover-row" data-jump-uid="\${esc(row.rec.uid)}">
               <td style="text-align:center;font-weight:700;">#\${esc(row.rec.seqNo)}</td>
@@ -5637,13 +5694,13 @@
               <td style="text-align:center;font-weight:700;color:#0f766e;">\${esc(row.pageRangeText)}</td>
             </tr>
           \`).join("");
-          html += \`
+          return \`
             <div class="batch-a4-page batch-a4-cover-page">
               <div class="batch-a4-header">
                 <div>
                   <div class="batch-a4-title">\${esc(mainTitle)}</div>
                   <div class="batch-a4-meta-row" style="margin-top:1.5mm;">
-                    <span>彙整戶數：<strong>\${summaryRows.length} 戶</strong></span>
+                    <span>彙整戶數：<strong>\${totalRecordsCount} 戶</strong></span>
                     <span>總照片數：<strong>\${totalPhotosSum} 張</strong></span>
                     \${inspectorSpan}
                   </div>
@@ -5657,13 +5714,13 @@
                 <table class="batch-a4-cover-table">
                   <thead>
                     <tr>
-                      <th style="width:8%;text-align:center;">序號</th>
+                      <th style="width:6%;text-align:center;">序號</th>
                       <th style="width:14%;">電號</th>
-                      <th style="width:28%;">用電地址</th>
-                      <th style="width:20%;">圖號 / 桿名</th>
-                      <th style="width:8%;text-align:center;">張數</th>
-                      <th style="width:12%;">拍攝日期</th>
-                      <th style="width:10%;text-align:center;">頁碼</th>
+                      <th style="width:36%;">用電地址</th>
+                      <th style="width:19%;">圖號 / 桿名</th>
+                      <th style="width:6%;text-align:center;">張數</th>
+                      <th style="width:10%;">拍攝日期</th>
+                      <th style="width:9%;text-align:center;">頁碼</th>
                     </tr>
                   </thead>
                   <tbody>\${rowsHtml}</tbody>
@@ -5671,8 +5728,7 @@
               </div>
             </div>
           \`;
-        }
-        return html;
+        }).join("");
       }
 
       function renderTocSidebar(orderedAllRecs, summaryByUid) {
@@ -5759,13 +5815,14 @@
           activeRecordBlocks.push({ rec, visPhotos, chunks, visIndexMap, isEmptyNoPhoto: false });
         });
 
-        const rowsPerCover = docState.paperOrientation === "portrait" ? 22 : 13;
-        const coverPageCount = (docState.includeCover && activeRecordBlocks.length > 0)
-          ? Math.ceil(activeRecordBlocks.length / rowsPerCover)
-          : 0;
+        const coverChunks = (docState.includeCover && activeRecordBlocks.length > 0)
+          ? paginateCoverBlocks(activeRecordBlocks, docState.paperOrientation === "portrait")
+          : [];
+        const coverPageCount = coverChunks.length;
 
         const summaryRows = [];
         const summaryByUid = new Map();
+        let totalVisiblePhotosCount = 0;
         let contentCursor = 0;
         activeRecordBlocks.forEach((block) => {
           const startPage = coverPageCount + contentCursor + 1;
@@ -5776,6 +5833,7 @@
             block.visPhotos.map(p => p.dateKey).filter(k => k && k !== "unknown")
           )).sort();
           const dateSummary = dateSet.length ? dateSet.join("、") : "--";
+          totalVisiblePhotosCount += block.visPhotos.length;
           const rowInfo = {
             rec: block.rec,
             photoCount: block.visPhotos.length,
@@ -5820,7 +5878,8 @@
 
         const customTitle = String(docState.reportTitle || "").trim();
         const inspector = String(docState.inspectorName || "").trim();
-        const coverHtml = renderCoverPagesHtml(summaryRows, coverPageCount, totalPages);
+        const summaryPageChunks = coverChunks.map(c => c.map(b => summaryByUid.get(b.rec.uid)).filter(Boolean));
+        const coverHtml = renderCoverPagesHtml(summaryPageChunks, summaryRows.length, totalVisiblePhotosCount, totalPages);
 
         const bodyHtml = contentPages.map((item, globalIdx) => {
           const { rec, chunk, subIdx, totalSub, totalPhotos, visTotal, visIndexMap } = item;
@@ -5886,14 +5945,62 @@
         return { rec, photo };
       }
 
-      function openLightbox(uid, pid) {
+      function applyLightboxTransform() {
+        if (!lightboxImgEl) return;
+        const rot = (((Number(lightboxImgEl.dataset.rotation) || 0) % 360) + 360) % 360;
+        if (lbZoom <= 1.01) {
+          lbZoom = 1;
+          lbPanX = 0;
+          lbPanY = 0;
+        }
+        const parts = [];
+        if (lbPanX || lbPanY) parts.push(\`translate(\${lbPanX.toFixed(1)}px, \${lbPanY.toFixed(1)}px)\`);
+        if (lbZoom !== 1) parts.push(\`scale(\${lbZoom.toFixed(3)})\`);
+        if (rot) parts.push(\`rotate(\${rot}deg)\`);
+        lightboxImgEl.style.transform = parts.join(" ");
+        lightboxImgEl.style.cursor = lbDragging ? "grabbing" : (lbZoom > 1.01 ? "grab" : "zoom-in");
+        if (lightboxZoomResetBtn) {
+          lightboxZoomResetBtn.textContent = \`\${Math.round(lbZoom * 100)}%\`;
+        }
+      }
+
+      function setLightboxZoom(nextZoom, clientX, clientY) {
+        const clamped = Math.max(1, Math.min(6, nextZoom));
+        const prev = lbZoom;
+        if (Math.abs(clamped - prev) < 0.001) return;
+        if (clamped <= 1.01) {
+          lbZoom = 1;
+          lbPanX = 0;
+          lbPanY = 0;
+        } else {
+          if (lightboxImgEl && Number.isFinite(clientX) && Number.isFinite(clientY)) {
+            const rect = lightboxImgEl.getBoundingClientRect();
+            const curCx = rect.left + rect.width / 2;
+            const curCy = rect.top + rect.height / 2;
+            const k = clamped / prev;
+            lbPanX += (1 - k) * (clientX - curCx);
+            lbPanY += (1 - k) * (clientY - curCy);
+          }
+          lbZoom = clamped;
+        }
+        applyLightboxTransform();
+      }
+
+      function openLightbox(uid, pid, preserveZoom = false) {
         const found = findPhotoRecord(uid, pid);
         if (!found || !lightboxEl || !lightboxImgEl) return;
         activeLightboxTarget = { uid, pid };
+        if (!preserveZoom) {
+          lbZoom = 1;
+          lbPanX = 0;
+          lbPanY = 0;
+        }
+        lbDragging = false;
+        lbDidDrag = false;
         const { rec, photo } = found;
         const rot = (((Number(photo.rotation) || 0) % 360) + 360) % 360;
         lightboxImgEl.src = photo.src;
-        lightboxImgEl.style.transform = rot ? \`rotate(\${rot}deg)\` : "";
+        lightboxImgEl.dataset.rotation = String(rot);
         lightboxImgEl.style.maxWidth = (rot % 180 !== 0) ? "66vh" : "86vw";
         lightboxImgEl.style.maxHeight = (rot % 180 !== 0) ? "78vw" : "76vh";
         if (lightboxMetaEl) {
@@ -5905,12 +6012,18 @@
           lightboxNoteEl.textContent = note ? \`備註：\${note}\` : "";
         }
         lightboxEl.hidden = false;
+        applyLightboxTransform();
       }
 
       function closeLightbox() {
         if (!lightboxEl) return;
         lightboxEl.hidden = true;
         activeLightboxTarget = null;
+        lbZoom = 1;
+        lbPanX = 0;
+        lbPanY = 0;
+        lbDragging = false;
+        lbDidDrag = false;
       }
 
       function openNoteModal(uid, pid) {
@@ -6085,9 +6198,53 @@
 
       lightboxCloseBtn?.addEventListener("click", closeLightbox);
       lightboxEl?.addEventListener("click", (e) => {
-        if (e.target === lightboxEl || e.target.classList.contains("offline-lightbox-stage")) {
+        if (lbDidDrag) {
+          lbDidDrag = false;
+          return;
+        }
+        if (e.target === lightboxEl || e.target === lightboxStageEl) {
           closeLightbox();
         }
+      });
+      lightboxZoomInBtn?.addEventListener("click", () => setLightboxZoom(lbZoom * 1.35));
+      lightboxZoomOutBtn?.addEventListener("click", () => setLightboxZoom(lbZoom / 1.35));
+      lightboxZoomResetBtn?.addEventListener("click", () => setLightboxZoom(1));
+      lightboxStageEl?.addEventListener("wheel", (e) => {
+        if (!lightboxEl || lightboxEl.hidden) return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
+        setLightboxZoom(lbZoom * factor, e.clientX, e.clientY);
+      }, { passive: false });
+      lightboxImgEl?.addEventListener("dblclick", (e) => {
+        if (!lightboxEl || lightboxEl.hidden) return;
+        e.preventDefault();
+        setLightboxZoom(lbZoom > 1.05 ? 1 : 2.5, e.clientX, e.clientY);
+      });
+      lightboxImgEl?.addEventListener("mousedown", (e) => {
+        if (e.button !== 0 || lbZoom <= 1.01) return;
+        e.preventDefault();
+        lbDragging = true;
+        lbDidDrag = false;
+        lbDragStartX = e.clientX;
+        lbDragStartY = e.clientY;
+        lbDragBasePanX = lbPanX;
+        lbDragBasePanY = lbPanY;
+        applyLightboxTransform();
+      });
+      window.addEventListener("mousemove", (e) => {
+        if (!lbDragging) return;
+        const dx = e.clientX - lbDragStartX;
+        const dy = e.clientY - lbDragStartY;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) lbDidDrag = true;
+        lbPanX = lbDragBasePanX + dx;
+        lbPanY = lbDragBasePanY + dy;
+        applyLightboxTransform();
+      });
+      window.addEventListener("mouseup", () => {
+        if (!lbDragging) return;
+        lbDragging = false;
+        applyLightboxTransform();
+        if (lbDidDrag) setTimeout(() => { lbDidDrag = false; }, 40);
       });
       lightboxRotateBtn?.addEventListener("click", () => {
         if (!activeLightboxTarget) return;
@@ -6095,7 +6252,7 @@
         if (!found) return;
         found.photo.rotation = ((Number(found.photo.rotation) || 0) + 90) % 360;
         renderOfflineReport();
-        openLightbox(activeLightboxTarget.uid, activeLightboxTarget.pid);
+        openLightbox(activeLightboxTarget.uid, activeLightboxTarget.pid, true);
       });
       lightboxNoteBtn?.addEventListener("click", () => {
         if (!activeLightboxTarget) return;
@@ -6127,6 +6284,18 @@
         if (e.key === "Escape") {
           if (noteModalEl && !noteModalEl.hidden) { closeNoteModal(); return; }
           if (lightboxEl && !lightboxEl.hidden) { closeLightbox(); return; }
+        }
+        if (lightboxEl && !lightboxEl.hidden && (!noteModalEl || noteModalEl.hidden)) {
+          if (e.key === "+" || e.key === "=") {
+            e.preventDefault();
+            setLightboxZoom(lbZoom * 1.25);
+          } else if (e.key === "-" || e.key === "_") {
+            e.preventDefault();
+            setLightboxZoom(lbZoom / 1.25);
+          } else if (e.key === "0") {
+            e.preventDefault();
+            setLightboxZoom(1);
+          }
         }
       });
 
