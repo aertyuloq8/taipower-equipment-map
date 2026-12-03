@@ -2141,7 +2141,264 @@
   padding: 6px 8px;
   font-size: 12.5px;
   font-weight: 600;
-  color: #0f172a;
+  color: #0f766e;
   background: #ffffff;
   min-height: 34px;
+}
+
+/* =========================================================
+   手機端可視空間最佳化：單一捲動 × 工具收合 × 單行篩選 × 精簡列表
+   （嚴格限定在 #v2BatchMeterPanel 內，不影響地籍與門牌面板）
+   ========================================================= */
+
+/* 方案 1：取消內層雙重捲軸，改由 .v2-batch-inner 單一順滑捲動 */
+#v2BatchMeterPanel .v2-batch-inner {
+  gap: 6px;
+  padding: 10px 10px 8px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+#v2BatchMeterPanel .v2-batch-head {
+  padding-bottom: 6px;
+}
+#v2BatchMeterPanel .v2-tab-pane {
+  overflow-y: visible;
+  overflow-x: visible;
+  flex: 0 0 auto;
+  min-height: auto;
+  padding: 2px 0 0;
+  gap: 6px;
+}
+#v2BatchMeterPanel .v2-batch-list {
+  overflow-y: visible;
+  max-height: none;
+  min-height: 60px;
+  gap: 6px;
+}
+#v2BatchMeterPanel .v2-cadastre-disclaimer {
+  margin-top: 8px !important;
+  padding-top: 6px !important;
+  font-size: 11px;
+}
+
+/* 方案 2：單一工具總抽屜＋單行進度操作＋單行 4 等分拍照膠囊 */
+.v2-batch-master-fold > .v2-batch-master-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #0f766e;
+  background: #f8fafc;
+}
+.v2-batch-master-fold > .v2-batch-master-summary::after {
+  margin-left: 4px;
+}
+.v2-batch-master-stat {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 700;
+  color: #475569;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.v2-batch-master-fold > .panel-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+}
+.v2-batch-master-fold .v2-batch-trio-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 0;
+}
+
+#v2BatchMeterPanel .v2-batch-patrol-bar {
+  padding: 4px 6px;
+  margin: 0;
+  gap: 4px;
+}
+#v2BatchMeterPanel .v2-batch-patrol-stats {
+  gap: 4px;
+}
+#v2BatchMeterPanel .v2-batch-patrol-pill {
+  padding: 2px 5px;
+  font-size: 10.5px;
+}
+#v2BatchMeterPanel .v2-batch-patrol-actions {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+#v2BatchMeterPanel .v2-batch-patrol-toggle-btn {
+  min-height: 28px;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.v2-batch-view-mode-btn.is-active {
+  background: #f0fdfa;
+  color: #0f766e;
+  border-color: #0f766e;
+}
+
+#v2BatchMeterPanel .batch-photo-filter-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0;
+}
+#v2BatchMeterPanel .batch-photo-filter-pill {
+  flex: none;
+  min-width: 0;
+  width: 100%;
+  padding: 4px 3px;
+  font-size: 11px;
+  min-height: 28px;
+  gap: 3px;
+}
+#v2BatchMeterPanel .batch-pf-cnt {
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+@media (max-width: 390px) {
+  #v2BatchMeterPanel .v2-batch-patrol-toggle-btn {
+    padding: 2px 5px;
+    font-size: 10.5px;
+  }
+  #v2BatchMeterPanel .v2-batch-patrol-pill {
+    padding: 2px 4px;
+    font-size: 10px;
+  }
+  #v2BatchMeterPanel .batch-photo-filter-pill {
+    font-size: 10.5px;
+    padding: 4px 2px;
+  }
+}
+
+/* 方案 3：精簡列表模式（一屏顯示 5～6 戶，點擊可單獨展開或切回完整） */
+.v2-batch-item-title-text {
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.v2-batch-item-badges {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.v2-batch-compact-actions {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.v2-batch-compact-collapse-btn {
+  display: none;
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  min-height: 24px;
+  cursor: pointer;
+}
+.v2-batch-compact-collapse-btn:hover {
+  background: #e2e8f0;
+}
+
+#batchMeterList.is-compact {
+  gap: 4px;
+}
+#batchMeterList.is-compact .v2-batch-item {
+  padding: 6px 8px;
+  gap: 2px;
+  border-radius: 7px;
+}
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-item-title {
+  gap: 6px;
+}
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-item-title-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-item-badges,
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-chips-row,
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-card-details,
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-item-footer {
+  display: none;
+}
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded):not(.has-editing-hold) .batch-card-photo-actions {
+  display: none;
+}
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-item-meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+  line-height: 1.3;
+}
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-compact-actions {
+  display: inline-flex;
+}
+#batchMeterList.is-compact .v2-batch-item.is-expanded .v2-batch-compact-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+}
+
+.batch-compact-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  cursor: pointer;
+  line-height: 1;
+  white-space: nowrap;
+}
+.batch-compact-act-btn.is-photo {
+  background: #f0fdfa;
+  color: #0f766e;
+  border-color: #99f6e4;
+}
+.batch-compact-act-btn.is-photo.has-photos {
+  background: #0f766e;
+  color: #ffffff;
+  border-color: #0f766e;
+}
+.batch-compact-act-btn.is-inspect.is-done {
+  background: #ecfdf5;
+  color: #15803d;
+  border-color: #86efac;
+}
+.batch-compact-act-btn.is-expand {
+  color: #64748b;
+  background: #f8fafc;
+  padding: 0 5px;
 }
