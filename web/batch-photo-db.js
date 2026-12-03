@@ -1,6 +1,6 @@
 /**
  * 批次電表獨立照片儲存與浮水印模組 (Batch Photo IndexedDB Storage Module)
- * 專屬於批次電表巡檢外勤存證使用，徹底與 localStorage 及系統其他資料庫隔離 (Zero-Pollution)
+ * 專屬於批次電表巡檢外勤拍照使用，徹底與 localStorage 及系統其他資料庫隔離 (Zero-Pollution)
  */
 (() => {
   "use strict";

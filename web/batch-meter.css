@@ -1247,7 +1247,7 @@
 }
 
 
-/* --- 批次巡檢卡片多張拍照存證樣式 --- */
+/* --- 批次巡檢卡片多張現場拍照樣式 --- */
 .batch-card-photo-actions {
   display: flex;
   flex-direction: column;
@@ -1494,7 +1494,7 @@
   }
 }
 
-/* --- 批次存證相片浮水印樣式切換（內嵌底部 / 底部延伸不遮圖 / 關閉） --- */
+/* --- 批次現場相片浮水印樣式切換（內嵌底部 / 底部延伸不遮圖 / 關閉） --- */
 .batch-wm-mode-wrap {
   margin-top: 6px;
   padding: 6px 8px;

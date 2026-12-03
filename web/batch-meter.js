@@ -20,7 +20,7 @@
 
 /**
  * 批次電表獨立照片儲存與浮水印模組 (Batch Photo IndexedDB Storage Module)
- * 專屬於批次電表巡檢外勤存證使用，徹底與 localStorage 及系統其他資料庫隔離 (Zero-Pollution)
+ * 專屬於批次電表巡檢外勤拍照使用，徹底與 localStorage 及系統其他資料庫隔離 (Zero-Pollution)
  */
 (() => {
   "use strict";
@@ -2625,7 +2625,7 @@
         ${chips.length > 0 ? `<div class="v2-batch-chips-row" style="margin-top:3px;">${chips.join("")}</div>` : ""}
         ${popupCollapseHtml}
         ${!state.isReadOnlyShare ? `
-        <!-- 多張拍照存證 -->
+        <!-- 多張現場拍照 -->
         ${buildBatchPhotoActionsHtml(r)}
         ` : ""}
         <!-- 每戶卡片底部專屬操作：已跑隱藏、導航與移除按鈕 (手機排版適應) -->
@@ -2734,7 +2734,7 @@
       // 2. 地圖醒目標籤 Tooltip (同座標整合顯示，徹底避免疊在一起)
       let labelHtml = "";
       const hasPhotoBadge = Boolean(primaryRec._photoCount && primaryRec._photoCount > 0);
-      const photoBadgeHtml = hasPhotoBadge ? `<span class="batch-label-photo-badge" title="已存證 ${primaryRec._photoCount} 張相片">📷${primaryRec._photoCount > 1 ? primaryRec._photoCount : ""}</span>` : "";
+      const photoBadgeHtml = hasPhotoBadge ? `<span class="batch-label-photo-badge" title="已拍攝 ${primaryRec._photoCount} 張相片">📷${primaryRec._photoCount > 1 ? primaryRec._photoCount : ""}</span>` : "";
 
       if (!isCluster) {
         const formattedCustNo = formatCustNo(primaryRec.custNo);
@@ -2757,7 +2757,7 @@
           <div class="batch-map-label ${badgeClass} is-cluster-label">
             <div class="batch-map-label-header">
               <span class="batch-label-index">${indicesStr}</span>
-              ${group.some(g => g.r._photoCount > 0) ? '<span class="batch-label-photo-badge" title="群組內已有存證相片">📷</span>' : ''}
+              ${group.some(g => g.r._photoCount > 0) ? '<span class="batch-label-photo-badge" title="群組內已有現場相片">📷</span>' : ''}
               <span class="batch-label-multi-badge">${tagText}</span>
             </div>
             <div class="batch-label-text">${escapeHtml(displayAddrText)}</div>
@@ -2905,7 +2905,7 @@
             </span>
             <div class="v2-batch-compact-actions">
               ${!state.isReadOnlyShare ? `
-                <button type="button" class="batch-compact-act-btn is-photo ${photoCnt > 0 ? 'has-photos' : ''}" data-compact-photo-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto?.('${escapeHtml(r.uid)}');" title="拍照存證">📷${photoCnt > 0 ? photoCnt : ''}</button>
+                <button type="button" class="batch-compact-act-btn is-photo ${photoCnt > 0 ? 'has-photos' : ''}" data-compact-photo-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto?.('${escapeHtml(r.uid)}');" title="現場拍照">📷${photoCnt > 0 ? photoCnt : ''}</button>
               ` : ""}
               <button type="button" class="batch-compact-act-btn is-expand" data-compact-expand-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchCardExpand?.('${escapeHtml(r.uid)}');" title="展開此戶完整資料與已跑操作">▾</button>
             </div>
@@ -2923,7 +2923,7 @@
           ${chips.length > 0 ? `<div class="v2-batch-chips-row">${chips.join("")}</div>` : ""}
           ${cardCollapseHtml}
           ${!state.isReadOnlyShare ? `
-          <!-- 多張拍照存證 -->
+          <!-- 多張現場拍照 -->
           ${buildBatchPhotoActionsHtml(r)}
           ` : ""}
           <div class="v2-batch-item-footer">
@@ -2992,7 +2992,7 @@
   // 匯出帶座標與導航連結的 Excel
   
   // ==========================================
-  // 批次電表專屬相片管理、A4橫式存證報表與ZIP打包模組
+  // 批次電表專屬相片管理、A4橫式拍照報表與ZIP打包模組
   // ==========================================
 
   // --- 1. 下載標準 6 欄位公版 Excel 範本 ---
@@ -3057,7 +3057,7 @@
   function buildBatchPhotoActionsHtml(r) {
     return `
       <div class="batch-card-photo-actions" data-photo-uid="${escapeHtml(r.uid)}">
-        <button type="button" class="batch-photo-btn batch-photo-add-btn" id="photo_btn_${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto('${escapeHtml(r.uid)}');" title="拍攝照片存證（支援多張連拍）">
+        <button type="button" class="batch-photo-btn batch-photo-add-btn" id="photo_btn_${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto('${escapeHtml(r.uid)}');" title="現場拍照（支援多張連拍）">
           📷 拍照
         </button>
         <div class="batch-photo-thumbs-grid" id="photo_thumbs_${escapeHtml(r.uid)}" style="display:none;"></div>
@@ -3067,7 +3067,7 @@
 
   window.__triggerBatchPhoto = function(uid, type = "auto") {
     if (state.isReadOnlyShare) {
-      showToast("此地圖為唯讀巡查模式，不支援拍照存證功能！", "dup");
+      showToast("此地圖為唯讀巡查模式，不支援現場拍照功能！", "dup");
       return;
     }
     if (!window.BatchPhotoDB) {
@@ -3139,7 +3139,7 @@
       }
       showToast(rec && rec._keepVisibleWhileEditing
         ? "✅ 已拍照並標記已跑！暫保留顯示供續拍或刪照，關閉彈窗或點擊「完成隱藏」後自動收合"
-        : "✅ 現場相片已安全存證！");
+        : "✅ 現場相片已安全儲存！");
       await refreshBatchPhotoSlotsForUid(uid);
     } catch (err) {
       console.error("照片儲存失敗：", err);
@@ -3232,7 +3232,7 @@
     if (!record || !record.marker) return;
     try {
       const badgeClass = record.locType === "doorplate" ? "is-doorplate" : (record.locType === "fallback" ? "is-fallback" : "is-grid");
-      const photoBadgeHtml = record._photoCount > 0 ? `<span class="batch-label-photo-badge" title="已存證 ${record._photoCount} 張相片">📷${record._photoCount > 1 ? record._photoCount : ""}</span>` : "";
+      const photoBadgeHtml = record._photoCount > 0 ? `<span class="batch-label-photo-badge" title="已拍攝 ${record._photoCount} 張相片">📷${record._photoCount > 1 ? record._photoCount : ""}</span>` : "";
       const formattedCustNo = formatCustNo(record.custNo);
       const labelHtml = `
         <div class="batch-map-label ${badgeClass}">
@@ -3415,7 +3415,7 @@
         }
       };
       modal.innerHTML = `
-        <img class="batch-photo-lightbox-img" id="batchPhotoLightboxImg" src="" alt="放大存證照片" />
+        <img class="batch-photo-lightbox-img" id="batchPhotoLightboxImg" src="" alt="放大照片" />
         <div class="batch-photo-lightbox-nav" id="batchPhotoLightboxNav" style="display:none;">
           <button type="button" class="batch-photo-lightbox-nav-btn" id="batchPhotoLightboxPrev">◀ 上一張</button>
           <span class="batch-photo-lightbox-counter" id="batchPhotoLightboxCounter"></span>
@@ -3497,7 +3497,7 @@
     }
   };
 
-  // --- 3. 方案 A：A4 橫式滿版 13x18cm (2) 巡查存證報告輸出 ---
+  // --- 3. 方案 A：A4 橫式滿版 13x18cm (2) 巡查報告輸出 ---
   let _printBlobUrls = [];
 
   function getTodayLocalDateKey(baseDate = new Date()) {
@@ -4293,7 +4293,7 @@
       const relevantPhotos = (allPhotos || []).filter(p => validUids.has(window.BatchPhotoDB.resolveUid(p)));
 
       if (!relevantPhotos || !relevantPhotos.length) {
-        showToast("💡 目前這批電表尚未拍攝任何照片！您可先在卡片上拍照存證，或直接點「📥 匯出 Excel」。", "dup");
+        showToast("💡 目前這批電表尚未拍攝任何照片！您可先在卡片上拍照，或直接點「📥 匯出 Excel」。", "dup");
         return;
       }
 
@@ -4381,19 +4381,19 @@
         layoutMode: filtered.layoutMode,
         rawPhotosByUid
       });
-      zip.file("現場拍照存證報告.html", offlineHtml, { compression: "DEFLATE", compressionOptions: { level: 6 } });
+      zip.file("現場拍照報告.html", offlineHtml, { compression: "DEFLATE", compressionOptions: { level: 6 } });
 
       const csvContent = "\uFEFF" + photoCsvRows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
       zip.file("現場相片明細清單.csv", csvContent, { compression: "DEFLATE", compressionOptions: { level: 6 } });
 
       const zipBlob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } });
       const todayKey = getTodayLocalDateKey();
-      let downloadName = `現場拍照存證_${todayKey}_共${filtered.totalPhotos}張.zip`;
+      let downloadName = `現場拍照_${todayKey}_共${filtered.totalPhotos}張.zip`;
       if (scope.mode === "dates") {
         if (filtered.selectedDates.length === 1 && filtered.selectedDates[0] !== "unknown") {
-          downloadName = `現場拍照存證_${filtered.selectedDates[0]}_共${filtered.totalPhotos}張.zip`;
+          downloadName = `現場拍照_${filtered.selectedDates[0]}_共${filtered.totalPhotos}張.zip`;
         } else if (filtered.selectedDates.length > 1) {
-          downloadName = `現場拍照存證_${todayKey}_篩選${filtered.selectedDates.length}日_共${filtered.totalPhotos}張.zip`;
+          downloadName = `現場拍照_${todayKey}_篩選${filtered.selectedDates.length}日_共${filtered.totalPhotos}張.zip`;
         }
       }
       
@@ -4493,7 +4493,7 @@
 <html lang="zh-TW">
 <head>
   <meta charset="UTF-8">
-  <title>現場拍照存證報告</title>
+  <title>現場拍照報告</title>
   <style id="offlinePageSizeStyle">@page { size: A4 landscape; margin: 0; }</style>
   <style>
     * { box-sizing: border-box; }
@@ -5675,12 +5675,12 @@
         return pages;
       }
 
-      function renderCoverPagesHtml(summaryPageChunks, totalRecordsCount, totalPhotosSum, totalPages) {
+      function renderCoverPagesHtml(summaryPageChunks, totalRecordsCount, totalPhotosSum) {
         const coverPageCount = (summaryPageChunks || []).length;
         if (!coverPageCount) return "";
         const customTitle = String(docState.reportTitle || "").trim();
         const inspector = String(docState.inspectorName || "").trim();
-        const mainTitle = customTitle ? \`\${customTitle} — 彙整目錄總表\` : "現場拍照存證 — 彙整目錄總表";
+        const mainTitle = customTitle ? \`\${customTitle} — 彙整目錄總表\` : "現場拍照 — 彙整目錄總表";
         const inspectorSpan = inspector ? \`<span>巡查人員：<strong>\${esc(inspector)}</strong></span>\` : "";
         return summaryPageChunks.map((slice, cIdx) => {
           const rowsHtml = slice.map(row => \`
@@ -5707,7 +5707,7 @@
                 </div>
                 <div style="text-align:right;font-size:9.5pt;color:#475569;">
                   <div>\${esc(docState.headerDatePrefix)}：<strong>\${esc(docState.headerDateLabel)}</strong></div>
-                  <div style="font-size:9pt;color:#64748b;margin-top:1mm;">第 \${cIdx + 1} 頁 / 共 \${totalPages} 頁</div>
+                  <div style="font-size:9pt;color:#64748b;margin-top:1mm;">目錄 第 \${cIdx + 1} 頁 / 共 \${coverPageCount} 頁</div>
                 </div>
               </div>
               <div style="flex:1 1 0;min-height:0;overflow:hidden;">
@@ -5780,7 +5780,7 @@
         if (chk) chk.checked = Boolean(docState.autoRotate);
         if (lbl) lbl.classList.toggle("is-checked", Boolean(docState.autoRotate));
         const customTitle = String(docState.reportTitle || "").trim();
-        document.title = customTitle || "現場拍照存證報告";
+        document.title = customTitle || "現場拍照報告";
       }
 
       function renderOfflineReport() {
@@ -5825,7 +5825,7 @@
         let totalVisiblePhotosCount = 0;
         let contentCursor = 0;
         activeRecordBlocks.forEach((block) => {
-          const startPage = coverPageCount + contentCursor + 1;
+          const startPage = contentCursor + 1;
           const pageSpan = block.chunks.length;
           const endPage = startPage + pageSpan - 1;
           const pageRangeText = startPage === endPage ? \`第 \${startPage} 頁\` : \`第 \${startPage}~\${endPage} 頁\`;
@@ -5870,8 +5870,8 @@
 
         renderTocSidebar(orderedRecs, summaryByUid);
 
-        const totalPages = coverPageCount + contentPages.length;
-        if (!totalPages) {
+        const contentTotalPages = contentPages.length;
+        if (!contentTotalPages && !coverPageCount) {
           wrapEl.innerHTML = '<div style="padding:40px;text-align:center;color:#64748b;font-weight:700;">目前篩選條件或略過設定後無可列印的頁面，請調整日期／搜尋關鍵字，或點擊上方「👁️ 還原略過」／「↩️ 回復預設」。</div>';
           return;
         }
@@ -5879,7 +5879,7 @@
         const customTitle = String(docState.reportTitle || "").trim();
         const inspector = String(docState.inspectorName || "").trim();
         const summaryPageChunks = coverChunks.map(c => c.map(b => summaryByUid.get(b.rec.uid)).filter(Boolean));
-        const coverHtml = renderCoverPagesHtml(summaryPageChunks, summaryRows.length, totalVisiblePhotosCount, totalPages);
+        const coverHtml = renderCoverPagesHtml(summaryPageChunks, summaryRows.length, totalVisiblePhotosCount);
 
         const bodyHtml = contentPages.map((item, globalIdx) => {
           const { rec, chunk, subIdx, totalSub, totalPhotos, visTotal, visIndexMap } = item;
@@ -5908,7 +5908,7 @@
           const inspectorMeta = inspector
             ? \`<span>巡查人員：<strong>\${esc(inspector)}</strong></span>\`
             : "";
-          const pageNo = coverPageCount + globalIdx + 1;
+          const pageNo = globalIdx + 1;
           return \`
             <div class="batch-a4-page" data-uid="\${esc(rec.uid)}">
               <div class="batch-a4-header">
@@ -5924,7 +5924,7 @@
                 </div>
                 <div style="text-align:right;font-size:9.5pt;color:#475569;flex-shrink:0;">
                   <div>\${esc(docState.headerDatePrefix)}：<strong>\${esc(docState.headerDateLabel)}</strong></div>
-                  <div style="font-size:9pt;color:#64748b;margin-top:0.8mm;">第 \${pageNo} 頁 / 共 \${totalPages} 頁</div>
+                  <div style="font-size:9pt;color:#64748b;margin-top:0.8mm;">第 \${pageNo} 頁 / 共 \${contentTotalPages} 頁</div>
                   <button type="button" class="offline-skip-rec-btn no-print" data-act="hideRec" data-uid="\${esc(rec.uid)}" title="暫時略過此戶所有頁面">✕ 略過此戶</button>
                 </div>
               </div>
@@ -6068,7 +6068,7 @@
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = \`現場拍照存證報告_已排版_\${stamp}.html\`;
+        a.download = \`現場拍照報告_已排版_\${stamp}.html\`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 10000);
         showOfflineToast("已匯出目前排版 HTML，儲存至與 photos 資料夾同層即可延續編輯。");
@@ -6473,7 +6473,7 @@
         chosenFormat = await new Promise((resolve) => {
           window.GlobalModal.show({
             title: "💾 選擇本機備份格式",
-            content: `本批共 <strong>${cleanRecords.length}</strong> 筆電表與 <strong>${validPhotos.length}</strong> 張存證照片。<br><br>若要完整帶走照片（跨裝置或重整後還原不遺失），建議選「含相片完整備份 (.zip)」。`,
+            content: `本批共 <strong>${cleanRecords.length}</strong> 筆電表與 <strong>${validPhotos.length}</strong> 張現場照片。<br><br>若要完整帶走照片（跨裝置或重整後還原不遺失），建議選「含相片完整備份 (.zip)」。`,
             type: "confirm",
             confirmText: `📦 含相片完整備份 (.zip)`,
             discardText: `📄 僅文字清單 (.json)`,
@@ -6698,7 +6698,7 @@
         if (bounds && bounds.isValid()) map.fitBounds(bounds, { padding: [50, 50], maxZoom: 18 });
       }
       window.__bookmarkDriveProgress?.update("batch", 100, "還原完成");
-      const photoMsg = restoredPhotosCount > 0 ? `（含 ${restoredPhotosCount} 張存證相片）` : "";
+      const photoMsg = restoredPhotosCount > 0 ? `（含 ${restoredPhotosCount} 張現場相片）` : "";
       showToast(mode === "merge"
         ? `📂 已合併匯入批次電表${photoMsg}，目前共 ${state.records.length} 筆！`
         : `📂 成功還原 ${state.records.length} 筆電表標記${photoMsg}！`);
@@ -6824,7 +6824,7 @@
     }
     renderBatchList();
     updateSummaryBadges(0, 0, 0);
-    showToast("🗑️ 已清空批次電表標記、清單與存證相片");
+    showToast("🗑️ 已清空批次電表標記、清單與現場相片");
   }
 
   // 綁定所有使用者介面事件
@@ -7278,7 +7278,7 @@
       getMap()?.closePopup();
     }
 
-    // 4. 同步清除該點位存證照片，避免成為無主幽靈相片
+    // 4. 同步清除該點位現場照片，避免成為無主幽靈相片
     if (window.BatchPhotoDB) {
       try { window.BatchPhotoDB.deletePhotosForUid(uid); } catch (e) {}
     }

@@ -2262,7 +2262,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.20-tn";
+          verLink.textContent = "系統版本：v2.8.21-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -6269,7 +6269,7 @@ window.__appBooted = true;
             let mimeType = "application/json";
             const doneCount = type === "batch" ? bookmarks.filter(r => r.inspected).length : 0;
 
-            // 批次電表特殊處理：若本機有存證相片，自動打包 ZIP 上傳以實現跨裝置照片無縫同步
+            // 批次電表特殊處理：若本機有現場相片，自動打包 ZIP 上傳以實現跨裝置照片無縫同步
             let photoCount = 0;
             if (type === "batch" && window.BatchPhotoDB) {
               try {
@@ -6331,7 +6331,7 @@ window.__appBooted = true;
             bookmarkDriveProgressUpdate(type, 50, `開始上傳至雲端（${totalSizeLabel}）…`);
 
             const description = type === "batch"
-              ? `${cfg.label} ${bookmarks.length} 筆 (已跑 ${doneCount} 筆，存證照片 ${photoCount} 張) · 上傳於 ${now.toLocaleString("zh-TW")}`
+              ? `${cfg.label} ${bookmarks.length} 筆 (已跑 ${doneCount} 筆，現場照片 ${photoCount} 張) · 上傳於 ${now.toLocaleString("zh-TW")}`
               : `${cfg.label} ${bookmarks.length} 筆 · 上傳於 ${now.toLocaleString("zh-TW")}`;
 
             await uploadZipToDrive(blob, fileName, (pct) => {
