@@ -1284,7 +1284,10 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-top: 10px;
+  margin-top: 8px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
 }
 .batch-photo-lightbox-nav-btn {
   padding: 6px 14px;
@@ -1370,25 +1373,65 @@
 .batch-photo-lightbox {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.85);
+  background: rgba(0, 0, 0, 0.88);
   z-index: 100000;
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  padding: 16px;
+  padding: 14px;
   box-sizing: border-box;
+}
+.batch-photo-lightbox-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  position: relative;
+  user-select: none;
+  touch-action: none;
 }
 .batch-photo-lightbox-img {
   max-width: 95vw;
-  max-height: 82vh;
+  max-height: 100%;
   object-fit: contain;
   border-radius: 6px;
   box-shadow: 0 10px 25px rgba(0,0,0,0.5);
   background: #000;
+  user-select: none;
+  -webkit-user-drag: none;
+  transform-origin: center center;
+  cursor: zoom-in;
+}
+.batch-photo-lightbox-zoom-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+}
+.batch-photo-lightbox-zoom-btn {
+  padding: 5px 12px;
+  min-height: 32px;
+  background: rgba(30, 41, 59, 0.92);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.batch-photo-lightbox-zoom-btn:hover {
+  background: rgba(51, 65, 85, 0.96);
 }
 .batch-photo-lightbox-close {
-  margin-top: 12px;
+  margin-top: 8px;
   padding: 8px 24px;
   background: #334155;
   color: #fff;
@@ -1397,6 +1440,9 @@
   font-size: 14px;
   font-weight: 700;
   cursor: pointer;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
 }
 .batch-photo-lightbox-close:hover {
   background: #475569;
@@ -1998,7 +2044,10 @@
   justify-content: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 10px;
+  margin-top: 8px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
 }
 
 .batch-photo-lightbox-tool-btn {

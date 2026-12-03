@@ -3174,6 +3174,71 @@
   let _lightboxPreviewUrl = null;
   let _lightboxRenderSeq = 0;
   let _lightboxState = { list: [], idx: 0, record: null };
+  let _batchLbZoom = 1;
+  let _batchLbPanX = 0;
+  let _batchLbPanY = 0;
+  let _batchLbDragging = false;
+  let _batchLbDidDrag = false;
+  let _batchLbDragStartX = 0;
+  let _batchLbDragStartY = 0;
+  let _batchLbDragBasePanX = 0;
+  let _batchLbDragBasePanY = 0;
+  let _batchLbPinchStartDist = 0;
+  let _batchLbPinchStartZoom = 1;
+
+  function applyBatchLightboxTransform() {
+    const modal = document.getElementById("batchPhotoLightboxModal");
+    if (!modal) return;
+    const imgEl = modal.querySelector("#batchPhotoLightboxImg");
+    const resetBtn = modal.querySelector("#batchPhotoZoomResetBtn");
+    if (_batchLbZoom <= 1.01) {
+      _batchLbZoom = 1;
+      _batchLbPanX = 0;
+      _batchLbPanY = 0;
+    }
+    if (imgEl) {
+      const parts = [];
+      if (_batchLbPanX || _batchLbPanY) parts.push(`translate(${_batchLbPanX.toFixed(1)}px, ${_batchLbPanY.toFixed(1)}px)`);
+      if (_batchLbZoom !== 1) parts.push(`scale(${_batchLbZoom.toFixed(3)})`);
+      imgEl.style.transform = parts.join(" ");
+      imgEl.style.cursor = _batchLbDragging ? "grabbing" : (_batchLbZoom > 1.01 ? "grab" : "zoom-in");
+    }
+    if (resetBtn) {
+      resetBtn.textContent = `${Math.round(_batchLbZoom * 100)}%`;
+    }
+  }
+
+  function resetBatchLightboxZoom() {
+    _batchLbZoom = 1;
+    _batchLbPanX = 0;
+    _batchLbPanY = 0;
+    _batchLbDragging = false;
+    _batchLbDidDrag = false;
+    applyBatchLightboxTransform();
+  }
+
+  function setBatchLightboxZoom(nextZoom, clientX, clientY) {
+    const clamped = Math.max(1, Math.min(6, nextZoom));
+    const prev = _batchLbZoom;
+    if (Math.abs(clamped - prev) < 0.001) return;
+    if (clamped <= 1.01) {
+      _batchLbZoom = 1;
+      _batchLbPanX = 0;
+      _batchLbPanY = 0;
+    } else {
+      const imgEl = document.getElementById("batchPhotoLightboxImg");
+      if (imgEl && Number.isFinite(clientX) && Number.isFinite(clientY)) {
+        const rect = imgEl.getBoundingClientRect();
+        const curCx = rect.left + rect.width / 2;
+        const curCy = rect.top + rect.height / 2;
+        const k = clamped / prev;
+        _batchLbPanX += (1 - k) * (clientX - curCx);
+        _batchLbPanY += (1 - k) * (clientY - curCy);
+      }
+      _batchLbZoom = clamped;
+    }
+    applyBatchLightboxTransform();
+  }
 
   function normalizeWatermarkMode(mode) {
     return (mode === "extend" || mode === "off" || mode === "overlay") ? mode : "overlay";
@@ -3336,6 +3401,7 @@
   async function renderBatchLightboxFrame() {
     const modal = document.getElementById("batchPhotoLightboxModal");
     if (!modal || !_lightboxState.list.length) return;
+    resetBatchLightboxZoom();
     const total = _lightboxState.list.length;
     const idx = ((_lightboxState.idx % total) + total) % total;
     _lightboxState.idx = idx;
@@ -3382,6 +3448,7 @@
     _lightboxPreviewUrl = URL.createObjectURL(displayBlob);
     const imgEl = modal.querySelector("#batchPhotoLightboxImg");
     if (imgEl) imgEl.src = _lightboxPreviewUrl;
+    resetBatchLightboxZoom();
   }
 
   window.__previewBatchPhoto = async function(uid, idOrType) {
@@ -3405,17 +3472,33 @@
       modal = document.createElement("div");
       modal.id = "batchPhotoLightboxModal";
       modal.className = "batch-photo-lightbox";
+      const closeBatchLightbox = () => {
+        modal.style.display = "none";
+        resetBatchLightboxZoom();
+        if (_lightboxPreviewUrl) {
+          try { URL.revokeObjectURL(_lightboxPreviewUrl); } catch {}
+          _lightboxPreviewUrl = null;
+        }
+      };
       modal.onclick = (e) => {
-        if (e.target === modal || e.target.classList.contains("batch-photo-lightbox-close")) {
-          modal.style.display = "none";
-          if (_lightboxPreviewUrl) {
-            try { URL.revokeObjectURL(_lightboxPreviewUrl); } catch {}
-            _lightboxPreviewUrl = null;
-          }
+        if (_batchLbDidDrag) {
+          _batchLbDidDrag = false;
+          return;
+        }
+        const stageEl = modal.querySelector("#batchPhotoLightboxStage");
+        if (e.target === modal || e.target === stageEl || e.target.classList.contains("batch-photo-lightbox-close")) {
+          closeBatchLightbox();
         }
       };
       modal.innerHTML = `
-        <img class="batch-photo-lightbox-img" id="batchPhotoLightboxImg" src="" alt="放大照片" />
+        <div class="batch-photo-lightbox-stage" id="batchPhotoLightboxStage">
+          <img class="batch-photo-lightbox-img" id="batchPhotoLightboxImg" src="" alt="放大照片" draggable="false" />
+        </div>
+        <div class="batch-photo-lightbox-zoom-row">
+          <button type="button" class="batch-photo-lightbox-zoom-btn" id="batchPhotoZoomOutBtn" title="縮小 (-)">－</button>
+          <button type="button" class="batch-photo-lightbox-zoom-btn" id="batchPhotoZoomResetBtn" title="重設縮放 100% (0)">100%</button>
+          <button type="button" class="batch-photo-lightbox-zoom-btn" id="batchPhotoZoomInBtn" title="放大 (+)；可用滑鼠滾輪或雙指縮放、拖曳平移">＋</button>
+        </div>
         <div class="batch-photo-lightbox-nav" id="batchPhotoLightboxNav" style="display:none;">
           <button type="button" class="batch-photo-lightbox-nav-btn" id="batchPhotoLightboxPrev">◀ 上一張</button>
           <span class="batch-photo-lightbox-counter" id="batchPhotoLightboxCounter"></span>
@@ -3429,6 +3512,128 @@
         <button type="button" class="batch-photo-lightbox-close">✕ 關閉預覽</button>
       `;
       document.body.appendChild(modal);
+
+      const stageEl = modal.querySelector("#batchPhotoLightboxStage");
+      const imgEl = modal.querySelector("#batchPhotoLightboxImg");
+
+      modal.querySelector("#batchPhotoZoomInBtn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setBatchLightboxZoom(_batchLbZoom * 1.35);
+      });
+      modal.querySelector("#batchPhotoZoomOutBtn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setBatchLightboxZoom(_batchLbZoom / 1.35);
+      });
+      modal.querySelector("#batchPhotoZoomResetBtn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        resetBatchLightboxZoom();
+      });
+
+      stageEl?.addEventListener("wheel", (e) => {
+        if (modal.style.display !== "flex") return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
+        setBatchLightboxZoom(_batchLbZoom * factor, e.clientX, e.clientY);
+      }, { passive: false });
+
+      imgEl?.addEventListener("dblclick", (e) => {
+        if (modal.style.display !== "flex") return;
+        e.preventDefault();
+        e.stopPropagation();
+        setBatchLightboxZoom(_batchLbZoom > 1.05 ? 1 : 2.5, e.clientX, e.clientY);
+      });
+
+      imgEl?.addEventListener("mousedown", (e) => {
+        if (e.button !== 0 || _batchLbZoom <= 1.01) return;
+        e.preventDefault();
+        _batchLbDragging = true;
+        _batchLbDidDrag = false;
+        _batchLbDragStartX = e.clientX;
+        _batchLbDragStartY = e.clientY;
+        _batchLbDragBasePanX = _batchLbPanX;
+        _batchLbDragBasePanY = _batchLbPanY;
+        applyBatchLightboxTransform();
+      });
+      window.addEventListener("mousemove", (e) => {
+        if (!_batchLbDragging) return;
+        const dx = e.clientX - _batchLbDragStartX;
+        const dy = e.clientY - _batchLbDragStartY;
+        if (Math.abs(dx) > 3 || Math.abs(dy) > 3) _batchLbDidDrag = true;
+        _batchLbPanX = _batchLbDragBasePanX + dx;
+        _batchLbPanY = _batchLbDragBasePanY + dy;
+        applyBatchLightboxTransform();
+      });
+      window.addEventListener("mouseup", () => {
+        if (!_batchLbDragging) return;
+        _batchLbDragging = false;
+        applyBatchLightboxTransform();
+        if (_batchLbDidDrag) setTimeout(() => { _batchLbDidDrag = false; }, 40);
+      });
+
+      // 手機雙指縮放與單指拖曳平移
+      stageEl?.addEventListener("touchstart", (e) => {
+        if (modal.style.display !== "flex") return;
+        if (e.touches.length === 2) {
+          const dx = e.touches[0].clientX - e.touches[1].clientX;
+          const dy = e.touches[0].clientY - e.touches[1].clientY;
+          _batchLbPinchStartDist = Math.hypot(dx, dy) || 1;
+          _batchLbPinchStartZoom = _batchLbZoom;
+          _batchLbDragging = false;
+        } else if (e.touches.length === 1 && _batchLbZoom > 1.01) {
+          _batchLbDragging = true;
+          _batchLbDidDrag = false;
+          _batchLbDragStartX = e.touches[0].clientX;
+          _batchLbDragStartY = e.touches[0].clientY;
+          _batchLbDragBasePanX = _batchLbPanX;
+          _batchLbDragBasePanY = _batchLbPanY;
+        }
+      }, { passive: true });
+      stageEl?.addEventListener("touchmove", (e) => {
+        if (modal.style.display !== "flex") return;
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          const dx = e.touches[0].clientX - e.touches[1].clientX;
+          const dy = e.touches[0].clientY - e.touches[1].clientY;
+          const dist = Math.hypot(dx, dy);
+          const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+          const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+          setBatchLightboxZoom(_batchLbPinchStartZoom * (dist / _batchLbPinchStartDist), cx, cy);
+        } else if (e.touches.length === 1 && _batchLbDragging && _batchLbZoom > 1.01) {
+          e.preventDefault();
+          const dx = e.touches[0].clientX - _batchLbDragStartX;
+          const dy = e.touches[0].clientY - _batchLbDragStartY;
+          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) _batchLbDidDrag = true;
+          _batchLbPanX = _batchLbDragBasePanX + dx;
+          _batchLbPanY = _batchLbDragBasePanY + dy;
+          applyBatchLightboxTransform();
+        }
+      }, { passive: false });
+      stageEl?.addEventListener("touchend", () => {
+        _batchLbDragging = false;
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (modal.style.display !== "flex") return;
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          closeBatchLightbox();
+        } else if (e.key === "+" || e.key === "=") {
+          e.preventDefault();
+          setBatchLightboxZoom(_batchLbZoom * 1.25);
+        } else if (e.key === "-" || e.key === "_") {
+          e.preventDefault();
+          setBatchLightboxZoom(_batchLbZoom / 1.25);
+        } else if (e.key === "0") {
+          e.preventDefault();
+          resetBatchLightboxZoom();
+        } else if (e.key === "ArrowLeft" && _lightboxState.list.length > 1) {
+          _lightboxState.idx -= 1;
+          renderBatchLightboxFrame();
+        } else if (e.key === "ArrowRight" && _lightboxState.list.length > 1) {
+          _lightboxState.idx += 1;
+          renderBatchLightboxFrame();
+        }
+      }, true);
       modal.querySelector("#batchPhotoLightboxPrev")?.addEventListener("click", (e) => {
         e.stopPropagation();
         _lightboxState.idx -= 1;
@@ -4335,7 +4540,7 @@
         const list = photosByUid.get(record.uid) || [];
         if (!list.length) continue;
         const seq = record.seqNo || "";
-        const custNo = record.custNo || "無電號";
+        const custNo = (formatCustNo(record.custNo) || "無電號").replace(/[\\/:*?"<>|#]/g, "_");
         const cleanAddr = (record.addr || record.code || "無地址").replace(/[\\/:*?"<>|#]/g, "_");
         const srcUrls = [];
         for (let pIdx = 0; pIdx < list.length; pIdx++) {
