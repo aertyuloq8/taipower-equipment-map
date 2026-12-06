@@ -1470,6 +1470,8 @@
     hideInspected: true,    // 是否隱藏已跑/已巡檢點位 (符合現場巡檢跑過隱藏之直覺體驗)
     photoStatusFilter: "all", // 拍照狀態快速篩選: "all" | "no_photo" | "has_photo" | "today_photo"
     quickSearchQuery: "",   // 批次清單單行快速搜尋關鍵字（支援免 "-" 搜電號）
+    orphanPhotoCount: 0,    // 殘留幽靈個人相片數（不屬於當前清單且非 share_）
+    orphanPhotoBytes: 0,    // 殘留幽靈個人相片總容量
     listViewMode: resolveDefaultListViewMode(), // "compact" (手機外勤精簡) | "full" (完整大卡片)
     a4AutoRotate: (() => { try { return localStorage.getItem(A4_AUTO_ROTATE_LS_KEY) === "1"; } catch { return false; } })(),
     watermarkMode: (() => {
@@ -2027,6 +2029,25 @@
     return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  async function purgeOwnOrphanBatchPhotos() {
+    if (!window.BatchPhotoDB || state.isReadOnlyShare) return 0;
+    try {
+      const allPhotos = await window.BatchPhotoDB.getAllPhotos();
+      const validUids = new Set((state.records || []).map(r => r.uid));
+      const orphans = (allPhotos || []).filter((p) => {
+        const pUid = window.BatchPhotoDB.resolveUid(p);
+        return pUid && !pUid.startsWith("share_") && !validUids.has(pUid);
+      });
+      for (const p of orphans) {
+        const pUid = window.BatchPhotoDB.resolveUid(p);
+        try { await window.BatchPhotoDB.deletePhoto(pUid, p.id); } catch {}
+      }
+      return orphans.length;
+    } catch {
+      return 0;
+    }
+  }
+
   function updateBatchPhotoStorageStat() {
     const el = controls.photoStorageStat || document.getElementById("batchPhotoStorageStat");
     if (!el) return;
@@ -2036,9 +2057,40 @@
       totalPhotos += Number(r._photoCount) || 0;
       totalBytes += Number(r._photoBytes) || 0;
     });
-    el.textContent = totalPhotos > 0
+    const baseText = totalPhotos > 0
       ? `📷 本批照片用量：${totalPhotos} 張 / ${formatBatchStorageBytes(totalBytes)}`
       : "📷 本批照片用量：尚無照片（0 張）";
+
+    if (!state.isReadOnlyShare && state.orphanPhotoCount > 0) {
+      el.innerHTML = `
+        <div>${escapeHtml(baseText)}</div>
+        <div class="batch-orphan-photo-row">
+          <span>⚠️ 另有 <strong>${state.orphanPhotoCount}</strong> 張先前清單殘留相片（${escapeHtml(formatBatchStorageBytes(state.orphanPhotoBytes))}）</span>
+          <button id="batchCleanOrphanPhotosBtn" type="button" class="batch-orphan-clean-btn" title="僅清除不屬於目前清單的舊個人殘留照片">🧹 清理殘留</button>
+        </div>
+      `;
+      el.querySelector("#batchCleanOrphanPhotosBtn")?.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const count = state.orphanPhotoCount;
+        const sizeLabel = formatBatchStorageBytes(state.orphanPhotoBytes);
+        const doClean = async () => {
+          const removed = await purgeOwnOrphanBatchPhotos();
+          await refreshAllBatchPhotoSlots();
+          showToast(`🧹 已清除 ${removed} 張先前清單殘留相片！`);
+        };
+        if (window.GlobalModal && window.GlobalModal.confirm) {
+          window.GlobalModal.confirm(
+            `確定清除 <strong>${count} 張</strong>先前清單殘留的幽靈相片（約 ${escapeHtml(sizeLabel)}）？<br><small style="color:#64748b;">※ 目前清單已拍照片與進行中的派工分享照片完全不受影響。</small>`,
+            () => { doClean(); }
+          );
+        } else if (window.confirm(`確定清除 ${count} 張先前清單殘留相片（約 ${sizeLabel}）？`)) {
+          doClean();
+        }
+      });
+    } else {
+      el.textContent = baseText;
+    }
   }
 
   let _pendingFlyPopupSeq = 0;
@@ -2285,11 +2337,10 @@
   // 多條件勾選篩選模組 (支援手機抽屜式操作、多條件勾選、地圖標記與清單聯動)
   // ============================================================
 
-  // 自動探測資料中的可篩選欄位與各值分佈
-  function getFilterableDimensions() {
-    if (!state.records || !state.records.length) return [];
+  function collectFilterDimensionCandidates() {
+    if (!state.records || !state.records.length) return new Map();
     const candidates = new Map(); // colKey -> Map(val -> count)
-    const priorityKeys = ["型式", "契約", "相別", "定位型態", "檢定期限", "土木設備", "桿名", "營業區"];
+    const excludedKeys = new Set(["電號", "用電地址", "圖號座標", "電表表號", "電表號碼", "表號", "編號"]);
 
     state.records.forEach(r => {
       if (!r.extra) r.extra = {};
@@ -2300,15 +2351,22 @@
       if (r.inspectTerm && !r.extra["檢定期限"]) r.extra["檢定期限"] = r.inspectTerm;
       const extra = r.extra;
       for (const [k, rawVal] of Object.entries(extra)) {
-        if (!k) continue;
+        if (!k || excludedKeys.has(k)) continue;
         const v = String(rawVal === undefined || rawVal === null ? "" : rawVal).trim();
         if (!v) continue;
-        if (k === "電號" || k === "用電地址" || k === "圖號座標" || k === "電表表號" || k === "編號") continue;
         if (!candidates.has(k)) candidates.set(k, new Map());
         const valMap = candidates.get(k);
         valMap.set(v, (valMap.get(v) || 0) + 1);
       }
     });
+    return candidates;
+  }
+
+  // 自動探測資料中的可篩選欄位與各值分佈
+  function getFilterableDimensions() {
+    if (!state.records || !state.records.length) return [];
+    const candidates = collectFilterDimensionCandidates();
+    const priorityKeys = ["型式", "契約", "相別", "定位型態", "檢定期限", "土木設備", "桿名", "營業區"];
 
     const list = [];
     for (const [key, valMap] of candidates.entries()) {
@@ -2336,6 +2394,21 @@
     });
 
     return list;
+  }
+
+  function getFilterCommonSingletons() {
+    if (!state.records || !state.records.length) return [];
+    const candidates = collectFilterDimensionCandidates();
+    const singletons = [];
+    for (const [key, valMap] of candidates.entries()) {
+      if (valMap.size === 1) {
+        const [[val, count]] = Array.from(valMap.entries());
+        if (count === state.records.length) {
+          singletons.push({ key, val, count });
+        }
+      }
+    }
+    return singletons;
   }
 
   // 判定某筆記錄是否符合給定之篩選條件（純粹判定條件篩選，絕不混雜巡檢已跑隱藏狀態）
@@ -2433,7 +2506,8 @@
   function openFilterDrawer() {
     if (!controls.filterDrawer || !controls.filterBody) return;
     const dims = getFilterableDimensions();
-    if (!dims.length) {
+    const singletons = getFilterCommonSingletons();
+    if (!dims.length && !singletons.length) {
       showToast("💡 請貼上包含「型式」、「契約」等完整表頭資料以啟用分類篩選", "dup");
       return;
     }
@@ -2448,7 +2522,7 @@
       }
     });
 
-    renderFilterDrawerBody(dims);
+    renderFilterDrawerBody(dims, singletons);
     updateDrawerMatchCount();
 
     controls.filterDrawer.classList.remove("is-hidden");
@@ -2464,10 +2538,19 @@
   }
 
   // 動態渲染抽屜內容
-  function renderFilterDrawerBody(dims) {
+  function renderFilterDrawerBody(dims, singletons = []) {
     if (!controls.filterBody) return;
 
-    const html = dims.map(dim => {
+    const commonHtml = singletons.length > 0 ? `
+      <div class="v2-filter-common-box">
+        <div class="v2-filter-common-title">📌 本批共通欄位（全部一致，無需篩選）</div>
+        <div class="v2-filter-common-pills">
+          ${singletons.map(s => `<span class="v2-filter-common-pill"><strong>${escapeHtml(s.key)}</strong>：${escapeHtml(s.val)}</span>`).join("")}
+        </div>
+      </div>
+    ` : "";
+
+    const dimsHtml = dims.map(dim => {
       const selectedSet = drawerFilters[dim.key] || new Set();
 
       const chipsHtml = dim.values.map(v => {
@@ -2498,7 +2581,11 @@
       `;
     }).join("");
 
-    controls.filterBody.innerHTML = html;
+    const emptyDimsHint = !dims.length
+      ? `<div class="v2-filter-common-empty">目前各欄位均為單一共通值；若清單包含 2 種以上不同值（例如多個日序或抄表員）即會自動顯示於此處供勾選篩選。</div>`
+      : "";
+
+    controls.filterBody.innerHTML = commonHtml + dimsHtml + emptyDimsHint;
 
     // 綁定 Chip 點擊切換
     controls.filterBody.querySelectorAll(".v2-filter-chip").forEach(chip => {
@@ -2596,6 +2683,54 @@
     if (!records.length) {
       showToast("無法辨識資料，請確認是否包含用電地址或圖號座標！", "error");
       return;
+    }
+
+    let pasteMode = "replace";
+    const hadPrevRecords = Array.isArray(state.records) && state.records.length > 0;
+    if (hadPrevRecords) {
+      let existingPhotoCount = 0;
+      if (window.BatchPhotoDB) {
+        try {
+          const allPhotos = await window.BatchPhotoDB.getAllPhotos();
+          const validUids = new Set(state.records.map(r => r.uid));
+          existingPhotoCount = (allPhotos || []).filter(p => validUids.has(window.BatchPhotoDB.resolveUid(p))).length;
+        } catch {}
+      }
+      if (!existingPhotoCount) {
+        existingPhotoCount = state.records.reduce((s, r) => s + (Number(r._photoCount) || 0), 0);
+      }
+
+      if (window.GlobalModal && window.GlobalModal.show) {
+        const photoWarnHtml = existingPhotoCount > 0
+          ? `<div style="margin-top:8px;background:#fffbeb;border:1px solid #f59e0b;border-radius:6px;padding:8px 10px;color:#92400e;font-size:12px;">📸 <strong>注意：目前清單已拍攝 ${existingPhotoCount} 張現場照片！</strong><br>若選「清空舊資料並取代」，舊電表與這 ${existingPhotoCount} 張照片將一併被清除（避免產生殘留幽靈檔）；建議先取消並按「☁️ 上傳雲端／打包 ZIP」，或選「合併追加」。</div>`
+          : `<div style="margin-top:6px;font-size:12px;color:#64748b;">選「合併追加」將保留原有清單與已跑狀態；選「清空取代」將覆蓋為這次新貼上的清單。</div>`;
+
+        const choice = await new Promise((resolve) => {
+          window.GlobalModal.show({
+            title: "⚠️ 本機已有現有批次電表清單",
+            content: `<div style="font-size:13px;line-height:1.6;color:#1e293b;">
+              本機目前已有 <strong>${state.records.length} 筆</strong>電表${existingPhotoCount > 0 ? `（含 <strong>${existingPhotoCount} 張照片</strong>）` : ""}，本次新貼上解析出 <strong>${records.length} 筆</strong>：
+              ${photoWarnHtml}
+            </div>`,
+            type: "confirm",
+            confirmText: "➕ 合併追加到現有",
+            discardText: "🗑️ 清空舊資料並取代",
+            cancelText: "取消",
+            onConfirm: () => resolve("merge"),
+            onDiscard: () => resolve("replace"),
+            onCancel: () => resolve("cancel")
+          });
+        });
+        if (choice === "cancel") return;
+        pasteMode = choice;
+      } else {
+        const okReplace = window.confirm(
+          `本機目前已有 ${state.records.length} 筆電表` +
+          (existingPhotoCount > 0 ? `與 ${existingPhotoCount} 張照片` : "") +
+          `，確定要用新貼上的 ${records.length} 筆清空取代？（按確定清空取代，按取消不動作）`
+        );
+        if (!okReplace) return;
+      }
     }
 
     state.isProcessing = true;
@@ -2761,13 +2896,44 @@
     }
     await Promise.all(workers);
 
-    state.records = records.filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lng));
-    state.records.forEach(r => {
+    const geocodedRecords = records.filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lng));
+    geocodedRecords.forEach(r => {
       if (!r.extra) r.extra = {};
       r.extra["定位型態"] = r.locType === "doorplate" ? "🏠 門牌定位" : (r.locType === "fallback" ? "⚡ 圖號保底" : "⚡ 圖號定位");
       if (r.pole && !r.extra["土木設備"]) r.extra["土木設備"] = r.pole;
       if (r.inspectTerm && !r.extra["檢定期限"]) r.extra["檢定期限"] = r.inspectTerm;
     });
+
+    let addedCount = geocodedRecords.length;
+    if (pasteMode === "merge" && hadPrevRecords) {
+      const existingKeys = new Set(state.records.map(r => {
+        const normCust = String(r.custNo || "").replace(/[^0-9A-Za-z]/g, "");
+        return normCust || `${r.addr || ""}|${r.code || ""}`;
+      }));
+      let maxSeq = state.records.reduce((m, r) => Math.max(m, Number(r.seqNo) || 0), 0);
+      const toAppend = [];
+      geocodedRecords.forEach((r) => {
+        const key = String(r.custNo || "").replace(/[^0-9A-Za-z]/g, "") || `${r.addr || ""}|${r.code || ""}`;
+        if (existingKeys.has(key)) return;
+        existingKeys.add(key);
+        maxSeq += 1;
+        r.seqNo = maxSeq;
+        r.uid = "bm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) + "_" + maxSeq;
+        toAppend.push(r);
+      });
+      addedCount = toAppend.length;
+      state.records = [...state.records, ...toAppend];
+    } else {
+      if (hadPrevRecords && geocodedRecords.length > 0 && window.BatchPhotoDB) {
+        try {
+          if (typeof window.BatchPhotoDB.clearOwnPhotos === "function") await window.BatchPhotoDB.clearOwnPhotos();
+          else if (typeof window.BatchPhotoDB.clearAllPhotos === "function") await window.BatchPhotoDB.clearAllPhotos();
+        } catch {}
+      }
+      state.records = geocodedRecords;
+      state.photoStatusFilter = "all";
+    }
+
     state.activeFilters = {};
     clearQuickSearchInput(false);
 
@@ -2786,8 +2952,14 @@
     // 繪製地圖標記、文字標籤與清單卡片
     renderBatchMarkers();
     renderBatchList();
-    updateSummaryBadges(doorplateSuccess, gridCount, fallbackCount);
+    if (pasteMode === "merge" && hadPrevRecords) {
+      updateSummaryBadges();
+    } else {
+      updateSummaryBadges(doorplateSuccess, gridCount, fallbackCount);
+    }
+    updatePatrolToggleUI();
     updateFilterStatusUI(state.records.length);
+    await refreshAllBatchPhotoSlots();
 
     // 切換至結果頁
     switchTab("list");
@@ -2804,7 +2976,9 @@
       setPanelOpen(true);
     }
 
-    showToast(`🎉 批次標記完成！成功定位 ${state.records.length} / ${total} 筆地址（已自動隱藏底圖設備標籤）`);
+    showToast(pasteMode === "merge" && hadPrevRecords
+      ? `➕ 已合併追加 ${addedCount} 筆新電表（目前共 ${state.records.length} 筆，原照片已保留）`
+      : `🎉 批次標記完成！成功定位 ${state.records.length} / ${total} 筆地址（已自動隱藏底圖設備標籤）`);
   }
 
   function updatePatrolToggleUI() {
@@ -3612,6 +3786,7 @@
     for (const r of state.records) {
       await refreshBatchPhotoSlotsForUid(r.uid);
     }
+    await refreshAllBatchPhotoSlots();
   };
 
   function updateRecordMarkerLabel(record) {
@@ -3696,13 +3871,20 @@
       state.records.forEach(r => { r._photoCount = 0; r._hasTodayPhoto = false; r._photoBytes = 0; });
       const validUids = new Set(state.records.map(r => r.uid));
       const photosByUid = new Map();
+      let orphanCount = 0;
+      let orphanBytes = 0;
       allPhotos.forEach(p => {
         const pUid = window.BatchPhotoDB.resolveUid(p);
         if (validUids.has(pUid)) {
           if (!photosByUid.has(pUid)) photosByUid.set(pUid, []);
           photosByUid.get(pUid).push(p);
+        } else if (!state.isReadOnlyShare && pUid && !pUid.startsWith("share_")) {
+          orphanCount++;
+          orphanBytes += Number(p?.size || p?.blob?.size) || 0;
         }
       });
+      state.orphanPhotoCount = state.isReadOnlyShare ? 0 : orphanCount;
+      state.orphanPhotoBytes = state.isReadOnlyShare ? 0 : orphanBytes;
 
       state.records.forEach(r => {
         const list = window.BatchPhotoDB.sortPhotos(photosByUid.get(r.uid) || []);
