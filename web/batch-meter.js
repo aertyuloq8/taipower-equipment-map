@@ -1469,6 +1469,7 @@
     activeFilters: {},      // 當前多條件篩選狀態: { [colKey]: Set([selectedValues]) }
     hideInspected: true,    // 是否隱藏已跑/已巡檢點位 (符合現場巡檢跑過隱藏之直覺體驗)
     photoStatusFilter: "all", // 拍照狀態快速篩選: "all" | "no_photo" | "has_photo" | "today_photo"
+    quickSearchQuery: "",   // 批次清單單行快速搜尋關鍵字（支援免 "-" 搜電號）
     listViewMode: resolveDefaultListViewMode(), // "compact" (手機外勤精簡) | "full" (完整大卡片)
     a4AutoRotate: (() => { try { return localStorage.getItem(A4_AUTO_ROTATE_LS_KEY) === "1"; } catch { return false; } })(),
     watermarkMode: (() => {
@@ -1643,6 +1644,9 @@
     exportProgressText: null,
     shareExitSection: null,
     exitShareBtn: null,
+    quickSearchInput: null,
+    quickSearchClearBtn: null,
+    quickSearchCount: null,
   };
 
   function initControls() {
@@ -1723,6 +1727,9 @@
     controls.jsonFileInput = document.getElementById("batchJsonFileInput");
     controls.photoFilterRow = document.getElementById("batchPhotoFilterRow");
     controls.photoStorageStat = document.getElementById("batchPhotoStorageStat");
+    controls.quickSearchInput = document.getElementById("batchQuickSearchInput");
+    controls.quickSearchClearBtn = document.getElementById("batchQuickSearchClearBtn");
+    controls.quickSearchCount = document.getElementById("batchQuickSearchCount");
     applyListViewMode(state.listViewMode, { persist: false });
   }
 
@@ -1883,14 +1890,81 @@
     }
   }
 
+  function normalizeBatchSearchText(val) {
+    return String(val == null ? "" : val).normalize("NFKC").toLowerCase().trim();
+  }
+
+  function normalizeBatchSearchCompact(val) {
+    return normalizeBatchSearchText(val).replace(/[-_\s\u3000]+/g, "");
+  }
+
+  function recordMatchesQuickSearch(r, rawQuery) {
+    const qRaw = normalizeBatchSearchText(rawQuery);
+    if (!qRaw) return true;
+    const qCompact = normalizeBatchSearchCompact(rawQuery);
+    const seqNum = r.seqNo != null ? String(r.seqNo).trim() : "";
+    if (qRaw.startsWith("#")) {
+      const seqToken = qCompact.replace(/^#+/, "");
+      return Boolean(seqToken) && seqNum === seqToken;
+    }
+    if (seqNum && qCompact && seqNum === qCompact) {
+      return true;
+    }
+    const custFormatted = formatCustNo(r.custNo || "");
+    const extraVals = r.extra && typeof r.extra === "object" ? Object.values(r.extra) : [];
+    const fields = [r.custNo, custFormatted, r.addr, r.code, r.pole, ...extraVals];
+    for (let i = 0; i < fields.length; i++) {
+      const val = fields[i];
+      if (val == null || val === "") continue;
+      if (normalizeBatchSearchText(val).includes(qRaw)) return true;
+      if (qCompact && normalizeBatchSearchCompact(val).includes(qCompact)) return true;
+    }
+    return false;
+  }
+
+  function syncQuickSearchFeedback(visibleCount) {
+    const hasQuickSearch = Boolean(String(state.quickSearchQuery || "").trim());
+    if (controls.quickSearchCount) {
+      controls.quickSearchCount.hidden = !hasQuickSearch;
+      if (hasQuickSearch) controls.quickSearchCount.textContent = `${visibleCount} 筆`;
+    }
+    if (controls.quickSearchClearBtn) {
+      controls.quickSearchClearBtn.hidden = !hasQuickSearch;
+    }
+    if (!controls.list) return;
+    let emptyEl = controls.list.querySelector("#batchQuickSearchEmpty");
+    if (hasQuickSearch && state.records.length > 0 && visibleCount === 0) {
+      if (!emptyEl) {
+        emptyEl = document.createElement("div");
+        emptyEl.id = "batchQuickSearchEmpty";
+        emptyEl.className = "batch-quick-search-empty";
+        emptyEl.textContent = "找不到符合此關鍵字或電號的資料（可嘗試只輸入電號後幾碼）";
+        controls.list.appendChild(emptyEl);
+      }
+    } else if (emptyEl) {
+      emptyEl.remove();
+    }
+  }
+
+  function clearQuickSearchInput(rerender = false) {
+    state.quickSearchQuery = "";
+    if (controls.quickSearchInput) controls.quickSearchInput.value = "";
+    if (controls.quickSearchCount) controls.quickSearchCount.hidden = true;
+    if (controls.quickSearchClearBtn) controls.quickSearchClearBtn.hidden = true;
+    controls.list?.querySelector("#batchQuickSearchEmpty")?.remove();
+    if (rerender) applyBatchCardVisibility();
+  }
+
   function shouldHideRecordCard(r) {
     if (!r) return true;
     if (r.filteredOut) return true;
+    const hasQuickSearch = Boolean(String(state.quickSearchQuery || "").trim());
+    if (hasQuickSearch && !recordMatchesQuickSearch(r, state.quickSearchQuery)) return true;
     const pf = state.photoStatusFilter || "all";
     const cnt = r._photoCount || 0;
     if (pf === "no_photo") {
       if (cnt > 0) return true;
-      if (state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
+      if (!hasQuickSearch && state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
       return false;
     }
     if (pf === "has_photo") {
@@ -1899,19 +1973,23 @@
     if (pf === "today_photo") {
       return !r._hasTodayPhoto;
     }
-    if (state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
+    if (!hasQuickSearch && state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
     return false;
   }
 
   function applyBatchCardVisibility() {
     if (!controls.list) return;
+    let visibleCount = 0;
     (state.records || []).forEach((r, idx) => {
+      const hide = shouldHideRecordCard(r);
+      if (!hide) visibleCount++;
       const card = controls.list.querySelector(`.v2-batch-item[data-meter-uid="${r.uid}"]`)
         || controls.list.querySelector(`.v2-batch-item[data-meter-idx="${idx}"]`);
       if (card) {
-        card.style.display = shouldHideRecordCard(r) ? "none" : "";
+        card.style.display = hide ? "none" : "";
       }
     });
+    syncQuickSearchFeedback(visibleCount);
   }
 
   function updatePhotoFilterUI() {
@@ -2691,6 +2769,7 @@
       if (r.inspectTerm && !r.extra["檢定期限"]) r.extra["檢定期限"] = r.inspectTerm;
     });
     state.activeFilters = {};
+    clearQuickSearchInput(false);
 
     state.isProcessing = false;
     controls.startBtn.disabled = false;
@@ -3030,6 +3109,7 @@
     if (!controls.list) return;
     if (!state.records.length) {
       controls.list.innerHTML = `<div style="text-align:center;padding:24px 8px;color:#94a3b8;font-size:12px;">尚未標記任何電表，請在第一頁貼上並點擊開始標記。</div>`;
+      syncQuickSearchFeedback(0);
       return;
     }
 
@@ -3130,6 +3210,7 @@
 
     controls.list.innerHTML = html;
     applyListViewMode(state.listViewMode, { persist: false });
+    syncQuickSearchFeedback(state.records.filter(r => !shouldHideRecordCard(r)).length);
     refreshAllBatchPhotoSlots();
 
     // 綁定卡片點擊聚焦
@@ -4085,10 +4166,11 @@
       const parsed = JSON.parse(localStorage.getItem(BATCH_EXPORT_PREFS_LS_KEY) || "{}");
       return {
         sortBy: ["seq", "photo_asc", "photo_desc", "custNo"].includes(parsed.sortBy) ? parsed.sortBy : "seq",
-        layoutMode: ["auto", "first_solo", "single"].includes(parsed.layoutMode) ? parsed.layoutMode : "auto"
+        layoutMode: ["auto", "first_solo", "single"].includes(parsed.layoutMode) ? parsed.layoutMode : "auto",
+        paperOrientation: parsed.paperOrientation === "landscape" ? "landscape" : "portrait"
       };
     } catch {
-      return { sortBy: "seq", layoutMode: "auto" };
+      return { sortBy: "seq", layoutMode: "auto", paperOrientation: "portrait" };
     }
   }
 
@@ -4096,7 +4178,8 @@
     try {
       localStorage.setItem(BATCH_EXPORT_PREFS_LS_KEY, JSON.stringify({
         sortBy: prefs?.sortBy || "seq",
-        layoutMode: prefs?.layoutMode || "auto"
+        layoutMode: prefs?.layoutMode || "auto",
+        paperOrientation: prefs?.paperOrientation === "landscape" ? "landscape" : "portrait"
       }));
     } catch {}
   }
@@ -4139,6 +4222,7 @@
     const mode = scope?.mode || "all";
     const sortBy = ["seq", "photo_asc", "photo_desc", "custNo"].includes(scope?.sortBy) ? scope.sortBy : "seq";
     const layoutMode = ["auto", "first_solo", "single"].includes(scope?.layoutMode) ? scope.layoutMode : "auto";
+    const paperOrientation = scope?.paperOrientation === "landscape" ? "landscape" : "portrait";
     const onlyFiltered = Boolean(scope?.onlyFiltered);
     const dateSet = scope?.dates instanceof Set
       ? scope.dates
@@ -4221,6 +4305,7 @@
       selectedDates,
       sortBy,
       layoutMode,
+      paperOrientation,
       onlyFiltered,
       headerDatePrefix,
       headerDateLabel,
@@ -4312,6 +4397,13 @@
                   <option value="single">全部 1 張/頁（全滿版）</option>
                 </select>
               </label>
+              <label class="batch-export-pref-field">
+                <span>紙張方向</span>
+                <select id="batchScopeOrientationSelect">
+                  <option value="portrait">A4 直式（預設）</option>
+                  <option value="landscape">A4 橫式</option>
+                </select>
+              </label>
             </div>
           </div>
           <div class="batch-export-scope-actions">
@@ -4334,6 +4426,7 @@
       const datePanel = modal.querySelector("#batchScopeDatePanel");
       const sortSelect = modal.querySelector("#batchScopeSortSelect");
       const layoutSelect = modal.querySelector("#batchScopeLayoutSelect");
+      const orientationSelect = modal.querySelector("#batchScopeOrientationSelect");
       const modeRadios = Array.from(modal.querySelectorAll('input[name="batchExportScopeMode"]'));
       const confirmBtn = modal.querySelector("#batchScopeConfirmBtn");
       const cancelBtn = modal.querySelector("#batchScopeCancelBtn");
@@ -4341,6 +4434,7 @@
 
       if (sortSelect) sortSelect.value = prefs.sortBy;
       if (layoutSelect) layoutSelect.value = prefs.layoutMode;
+      if (orientationSelect) orientationSelect.value = prefs.paperOrientation || "portrait";
 
       const getDateChks = () => Array.from(modal.querySelectorAll(".batch-export-date-chk"));
 
@@ -4462,8 +4556,9 @@
         const dates = getDateChks().filter(c => c.checked).map(c => c.value);
         const sortBy = sortSelect ? sortSelect.value : "seq";
         const layoutMode = layoutSelect ? layoutSelect.value : "auto";
+        const paperOrientation = orientationSelect && orientationSelect.value === "landscape" ? "landscape" : "portrait";
         const onlyFiltered = Boolean(onlyFilteredChk && onlyFilteredChk.checked);
-        return { mode, dates, sortBy, layoutMode, onlyFiltered };
+        return { mode, dates, sortBy, layoutMode, paperOrientation, onlyFiltered };
       };
 
       const refreshDialogUi = () => {
@@ -4529,7 +4624,11 @@
       closeBtn.addEventListener("click", () => cleanupAndResolve(null));
       confirmBtn.addEventListener("click", () => {
         const finalScope = getCurrentScope();
-        saveBatchExportPrefs({ sortBy: finalScope.sortBy, layoutMode: finalScope.layoutMode });
+        saveBatchExportPrefs({
+          sortBy: finalScope.sortBy,
+          layoutMode: finalScope.layoutMode,
+          paperOrientation: finalScope.paperOrientation
+        });
         cleanupAndResolve(finalScope);
       });
       document.addEventListener("keydown", onKeyDown, true);
@@ -4711,10 +4810,11 @@
       return;
     }
 
+    const isPortrait = filtered.paperOrientation !== "landscape";
     showToast(
       state.a4AutoRotate
-        ? `🖨️ 正在整理 ${filtered.scopeLabel} 並依格位智慧轉向放大排版...`
-        : `🖨️ 正在整合 ${filtered.scopeLabel} 排版 A4 橫式報告...`,
+        ? `🖨️ 正在整理 ${filtered.scopeLabel}（A4 ${isPortrait ? "直式" : "橫式"}）並依格位智慧轉向放大排版...`
+        : `🖨️ 正在整合 ${filtered.scopeLabel} 排版 A4 ${isPortrait ? "直式" : "橫式"}報告...`,
       "dup"
     );
     _printBlobUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch {} });
@@ -4743,7 +4843,9 @@
         const renderedChunks = [];
         for (const chunk of photoChunks) {
           const isDual = chunk.length >= 2;
-          const targetOrientation = isDual ? "portrait" : "landscape";
+          const targetOrientation = isPortrait
+            ? (isDual ? "landscape" : "portrait")
+            : (isDual ? "portrait" : "landscape");
           const chunkUrls = await Promise.all(chunk.map(async (photo) => {
             let targetBlob = photo.blob;
             try {
@@ -4775,6 +4877,16 @@
       });
 
       printContainer.innerHTML = pagesHtml;
+      printContainer.classList.toggle("is-portrait", isPortrait);
+      document.body.classList.toggle("batch-a4-portrait", isPortrait);
+
+      let pageSizeStyle = document.getElementById("batchA4PageSizeStyle");
+      if (!pageSizeStyle) {
+        pageSizeStyle = document.createElement("style");
+        pageSizeStyle.id = "batchA4PageSizeStyle";
+        document.head.appendChild(pageSizeStyle);
+      }
+      pageSizeStyle.textContent = `@media print { @page { size: A4 ${isPortrait ? "portrait" : "landscape"}; margin: 0; } }`;
 
       // 等待所有 blob 圖片載入完成後再觸發列印，防空白與跑版
       const imgs = Array.from(printContainer.querySelectorAll("img"));
@@ -4880,6 +4992,7 @@
       reportTitle: state.isReadOnlyShare && state.shareTitle ? state.shareTitle : "",
       sortBy: filtered.sortBy,
       layoutMode: filtered.layoutMode,
+      paperOrientation: filtered.paperOrientation || "portrait",
       rawPhotosByUid
     });
     zip.file("現場拍照報告.html", offlineHtml, { compression: "DEFLATE", compressionOptions: { level: 6 } });
@@ -5343,6 +5456,7 @@
       };
     });
 
+    const initialOrientation = options.paperOrientation === "landscape" ? "landscape" : "portrait";
     const safeJsonForHtml = JSON.stringify({
       version: 2,
       records: initialRecords,
@@ -5353,7 +5467,7 @@
       inspectorName: "",
       sortBy: options.sortBy || "seq",
       layoutMode: options.layoutMode || "auto",
-      paperOrientation: "landscape",
+      paperOrientation: initialOrientation,
       includeCover: false,
       startPageOffset: 1,
       pageNumMode: "full",
@@ -5372,7 +5486,7 @@
 <head>
   <meta charset="UTF-8">
   <title>現場拍照報告</title>
-  <style id="offlinePageSizeStyle">@page { size: A4 landscape; margin: 0; }</style>
+  <style id="offlinePageSizeStyle">@page { size: A4 ${initialOrientation}; margin: 0; }</style>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -6091,7 +6205,7 @@
     }
   </style>
 </head>
-<body>
+<body${initialOrientation === "portrait" ? ' class="is-portrait"' : ""}>
   <div class="offline-workspace" id="offlineWorkspace">
     <aside class="offline-toc-sidebar no-print" id="offlineTocSidebar" aria-label="電表快速目錄">
       <div class="offline-toc-head">
@@ -6139,8 +6253,8 @@
             <label class="offline-select-chip" title="切換 A4 紙張方向">
               <span>紙張</span>
               <select id="offlineOrientationSelect">
-                <option value="landscape" selected>A4 橫式</option>
-                <option value="portrait">A4 直式</option>
+                <option value="portrait" ${initialOrientation === "portrait" ? "selected" : ""}>A4 直式</option>
+                <option value="landscape" ${initialOrientation === "landscape" ? "selected" : ""}>A4 橫式</option>
               </select>
             </label>
             <label class="offline-input-chip" title="本文第一頁的起始頁碼（隔日續印時填接續頁碼，例如昨日印完70頁今天填71）">
@@ -6255,7 +6369,7 @@
         s.inspectorName = s.inspectorName || "";
         s.sortBy = s.sortBy || "seq";
         s.layoutMode = s.layoutMode || "auto";
-        s.paperOrientation = s.paperOrientation === "portrait" ? "portrait" : "landscape";
+        s.paperOrientation = s.paperOrientation === "landscape" ? "landscape" : "portrait";
         s.includeCover = Boolean(s.includeCover);
         const rawOffset = parseInt(s.startPageOffset, 10);
         s.startPageOffset = (Number.isFinite(rawOffset) && rawOffset >= 1) ? rawOffset : 1;
@@ -6368,10 +6482,12 @@
       }
 
       function isRecordMatchingSearch(rec) {
-        const kw = String(docState.filterKeyword || "").trim().toLowerCase();
+        const kw = String(docState.filterKeyword || "").normalize("NFKC").trim().toLowerCase();
         if (!kw) return true;
-        const hay = [rec.seqNo, rec.custNo, rec.formattedCustNo, rec.addr, rec.code, rec.pole].join(" ").toLowerCase();
-        return hay.includes(kw);
+        const kwCompact = kw.replace(/[-_\s\u3000]+/g, "");
+        const hay = [rec.seqNo, rec.custNo, rec.formattedCustNo, rec.addr, rec.code, rec.pole].join(" ").normalize("NFKC").toLowerCase();
+        if (hay.includes(kw)) return true;
+        return Boolean(kwCompact) && hay.replace(/[-_\s\u3000]+/g, "").includes(kwCompact);
       }
 
       function paginateOfflinePhotos(photos, layoutMode) {
@@ -7650,6 +7766,7 @@
       state.records = finalRecords;
       state.activeFilters = {};
       state.photoStatusFilter = "all";
+      clearQuickSearchInput(false);
       localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
       hideBackgroundPoleLabels();
       renderBatchMarkers();
@@ -7779,6 +7896,7 @@
     state.records = [];
     state.activeFilters = {};
     state.photoStatusFilter = "all";
+    clearQuickSearchInput(false);
     updateFilterStatusUI(0);
     updatePhotoFilterUI();
     updateBatchPhotoStorageStat();
@@ -7913,6 +8031,24 @@
       updateBatchViewportCulling();
     });
 
+    // 單行快速搜尋（支援免打 "-" 搜電號、序號、地址、桿名）
+    controls.quickSearchInput?.addEventListener("input", () => {
+      state.quickSearchQuery = controls.quickSearchInput.value || "";
+      applyBatchCardVisibility();
+    });
+    controls.quickSearchInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        clearQuickSearchInput(true);
+        controls.quickSearchInput.blur();
+      } else if (e.key === "Enter") {
+        controls.quickSearchInput.blur();
+      }
+    });
+    controls.quickSearchClearBtn?.addEventListener("click", () => {
+      clearQuickSearchInput(true);
+      controls.quickSearchInput?.focus();
+    });
+
     // 專屬分享短網址 (訪客唯讀巡查模式)
     controls.shareBtn?.addEventListener("click", handleShareLinkClick);
 
@@ -8002,6 +8138,7 @@
         if (Array.isArray(saved) && saved.length > 0) {
           state.records = normalizeImportedRecords(saved);
           state.activeFilters = {};
+          clearQuickSearchInput(false);
           localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
           hideBackgroundPoleLabels();
           renderBatchMarkers();
@@ -8858,6 +8995,7 @@
       state.shareTitle = "";
       state.shareCreatedAt = "";
       state.photoStatusFilter = "all";
+      clearQuickSearchInput(false);
 
       document.getElementById("batchShareBanner")?.remove();
       document.getElementById("batchInAppBrowserWarn")?.remove();
@@ -9018,6 +9156,7 @@
         state.shareTitle = isV2Obj ? String(rawPayload.shareTitle || "").trim() : "";
         state.shareCreatedAt = isV2Obj ? String(rawPayload.createdAt || "").trim() : "";
         state.photoStatusFilter = "all";
+        clearQuickSearchInput(false);
         state.records = applyDeterministicShareUids(normalizeImportedRecords(rawRecords), state.shareHash);
 
         const guestSet = loadGuestInspectedSeqSet(state.shareHash);
@@ -9086,6 +9225,7 @@
       state.shareTitle = "";
       state.shareCreatedAt = "";
       state.photoStatusFilter = "all";
+      clearQuickSearchInput(false);
       state.records = applyDeterministicShareUids(records, state.shareHash);
 
       const guestSet = loadGuestInspectedSeqSet(state.shareHash);

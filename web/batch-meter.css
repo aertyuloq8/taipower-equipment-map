@@ -1674,13 +1674,25 @@
   display: none;
 }
 
-/* --- A4 橫式滿版列印專用樣式 --- */
+/* --- A4 直式／橫式滿版列印專用樣式（預設直式） --- */
 @media print {
   @page {
-    size: A4 landscape;
+    size: A4 portrait;
     margin: 0;
   }
-  html, body {
+  html {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    display: block !important;
+    position: static !important;
+  }
+  body {
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
@@ -1691,6 +1703,9 @@
     overflow: visible !important;
     display: block !important;
     position: static !important;
+  }
+  body.batch-a4-portrait {
+    width: 210mm !important;
   }
   /* 將非列印主體徹底移出排版流，避免隱形 DOM 佔據千像素引發空白分頁 */
   body > :not(#batchA4PrintContainer) {
@@ -1708,6 +1723,9 @@
     padding: 0 !important;
     background: #ffffff !important;
   }
+  body.batch-a4-portrait #batchA4PrintContainer {
+    width: 210mm !important;
+  }
   .batch-a4-page {
     width: 297mm !important;
     height: 202mm !important;
@@ -1722,6 +1740,12 @@
     overflow: hidden !important;
     background: #ffffff !important;
     border: none !important;
+  }
+  body.batch-a4-portrait .batch-a4-page {
+    width: 210mm !important;
+    height: 289mm !important;
+    max-height: 289mm !important;
+    padding: 8mm 10mm !important;
   }
   .batch-a4-page:last-child {
     page-break-after: avoid !important;
@@ -1747,6 +1771,11 @@
     display: flex !important;
     gap: 5mm !important;
   }
+  body.batch-a4-portrait .batch-a4-meta-row {
+    flex-wrap: wrap !important;
+    gap: 2mm 4mm !important;
+    font-size: 9.5pt !important;
+  }
   .batch-a4-photos-row {
     display: grid !important;
     grid-template-columns: 1fr 1fr !important;
@@ -1757,6 +1786,15 @@
   }
   .batch-a4-photos-row.is-single {
     grid-template-columns: 1fr !important;
+  }
+  body.batch-a4-portrait .batch-a4-photos-row {
+    grid-template-columns: 1fr !important;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) !important;
+    height: calc(289mm - 40mm) !important;
+    max-height: calc(289mm - 40mm) !important;
+  }
+  body.batch-a4-portrait .batch-a4-photos-row.is-single {
+    grid-template-rows: minmax(0, 1fr) !important;
   }
   .batch-a4-photo-box {
     border: 1px solid #cbd5e1 !important;
@@ -2214,11 +2252,11 @@
 
 .batch-export-prefs-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   padding-top: 4px;
 }
-@media (max-width: 440px) {
+@media (max-width: 520px) {
   .batch-export-prefs-grid {
     grid-template-columns: 1fr;
   }
@@ -2558,4 +2596,97 @@
   #batchA4AutoRotateWrap {
     display: none !important;
   }
+  #v2BatchMeterPanel .batch-quick-search-row {
+    height: 32px;
+    margin: 0 0 4px;
+  }
+  #v2BatchMeterPanel .batch-quick-search-input {
+    font-size: 13px;
+  }
+}
+
+/* 批次清單單行快速搜尋列（支援免打 "-" 搜電號） */
+.batch-quick-search-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  height: 32px;
+  margin: 0 0 6px;
+  padding: 0 6px 0 9px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+.batch-quick-search-row:focus-within {
+  border-color: #0f766e;
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.14);
+}
+.batch-quick-search-icon {
+  font-size: 12px;
+  color: #64748b;
+  flex-shrink: 0;
+  line-height: 1;
+}
+.batch-quick-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 12.5px;
+  color: #0f172a;
+  padding: 3px 0;
+}
+.batch-quick-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.batch-quick-search-count {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #0f766e;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 999px;
+  padding: 1px 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.batch-quick-search-clear {
+  border: none;
+  background: #e2e8f0;
+  color: #475569;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
+}
+.batch-quick-search-clear:hover {
+  background: #cbd5e1;
+  color: #0f172a;
+}
+.batch-quick-search-count[hidden],
+.batch-quick-search-clear[hidden] {
+  display: none !important;
+}
+.batch-quick-search-empty {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12.5px;
+  color: #64748b;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  margin-top: 4px;
 }
