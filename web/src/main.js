@@ -2262,7 +2262,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.32-tn";
+          verLink.textContent = "系統版本：v2.8.33-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -6236,7 +6236,13 @@ window.__appBooted = true;
         }
         const photoPart = Number(summary.photos) > 0 ? `、${summary.photos} 張照片` : "";
         const sizePart = Number(summary.bytes) > 0 ? `（${formatStorageBytes(summary.bytes)}）` : "";
-        el.textContent = `最近批次雲端備份：${formatDateTime(summary.uploadedAt)}｜${summary.records || 0} 筆${photoPart}${sizePart}`;
+        const line1 = document.createElement("div");
+        line1.className = "batch-drive-backup-summary-line1";
+        line1.textContent = `最近批次雲端備份：${formatDateTime(summary.uploadedAt)}`;
+        const line2 = document.createElement("div");
+        line2.className = "batch-drive-backup-summary-line2";
+        line2.textContent = `${summary.records || 0} 筆${photoPart}${sizePart}`;
+        el.replaceChildren(line1, line2);
       }
       function saveBatchDriveBackupSummary(summary) {
         try {

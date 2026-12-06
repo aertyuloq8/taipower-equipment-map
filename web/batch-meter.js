@@ -8234,13 +8234,30 @@
     controls.fitBoundsBtn?.addEventListener("click", () => {
       const map = getMap();
       if (map && state.records.length > 0) {
+        let switchedToShowAll = false;
+        if (state.hideInspected !== false) {
+          state.hideInspected = false;
+          switchedToShowAll = true;
+          updatePatrolToggleUI();
+          state.records.forEach(r => {
+            r._keepVisibleWhileEditing = false;
+            r._tempInspectPeek = false;
+            updateCardInspectedUI(r);
+          });
+          updateSummaryBadges();
+        }
         if (!state.showLabels) {
           toggleBatchLabels(true); // 點擊全體視野時自動還原批次標記
+        } else if (switchedToShowAll) {
+          updateBatchViewportCulling();
         }
         hideBackgroundPoleLabels(); // 總覽整批點位時一併隱藏底圖設備標籤，保持地圖清爽
         const bounds = getBatchRecordsBounds();
         if (bounds && bounds.isValid()) {
           map.fitBounds(bounds, { padding: [50, 50], maxZoom: 18 });
+        }
+        if (switchedToShowAll) {
+          showToast("🔍 全體視野：已自動切換為「全部顯示」（已跑＋待跑一併檢視）");
         }
       }
     });

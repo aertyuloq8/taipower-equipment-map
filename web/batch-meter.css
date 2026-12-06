@@ -2228,6 +2228,15 @@
   font-weight: 700;
   line-height: 1.4;
 }
+.batch-drive-backup-summary-line1,
+.batch-drive-backup-summary-line2 {
+  display: block;
+  line-height: 1.45;
+}
+.batch-drive-backup-summary-line2 {
+  margin-top: 1px;
+  color: #78350f;
+}
 
 .batch-export-filter-link-bar {
   display: flex;
@@ -2817,6 +2826,9 @@
     padding: 5px 4px;
     font-size: 11.5px;
   }
+  #batchMeterExportBtn { order: 1; }
+  #batchShareBtn { order: 2; }
+  #batchExportZipBtn { order: 3; }
 }
 .v2-batch-cloud-box {
   padding-top: 6px;
