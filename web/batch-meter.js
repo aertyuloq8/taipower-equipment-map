@@ -5102,6 +5102,190 @@
     return uploadShareResultZipToDrive(scope);
   };
 
+  async function getShareLocalPhotos(targetShareHash) {
+    if (!targetShareHash || !window.BatchPhotoDB) return [];
+    const prefix = getShareUidPrefix(targetShareHash);
+    if (!prefix) return [];
+    try {
+      const allPhotos = await window.BatchPhotoDB.getAllPhotos();
+      return (allPhotos || []).filter(p => window.BatchPhotoDB.resolveUid(p).startsWith(prefix));
+    } catch {
+      return [];
+    }
+  }
+
+  function stripShareParamsFromUrl() {
+    let newHash = window.location.hash
+      .replace(/[#&]drive=[A-Za-z0-9_-]+/, "")
+      .replace(/[#&]share=[A-Za-z0-9_-]+/, "");
+    if (newHash === "#" || !newHash) newHash = "";
+    const newSearch = window.location.search
+      .replace(/([?&])drive=[A-Za-z0-9_-]+&?/, "$1")
+      .replace(/([?&])share=[A-Za-z0-9_-]+&?/, "$1")
+      .replace(/[?&]$/, "");
+    history.replaceState(null, "", window.location.pathname + newSearch + newHash);
+  }
+
+  async function rescueUploadRevokedSharePhotos(targetShareHash, savedTitle = "") {
+    if (!window.BatchPhotoDB || !targetShareHash) {
+      showToast("無法存取本機相片資料庫", "error");
+      return false;
+    }
+    const sharePhotos = await getShareLocalPhotos(targetShareHash);
+    if (!sharePhotos.length) {
+      await purgeShareLocalData(targetShareHash);
+      stripShareParamsFromUrl();
+      showToast("本機目前沒有需要搶救上傳的暫存照片");
+      return false;
+    }
+
+    const prefix = getShareUidPrefix(targetShareHash);
+    const reg = readShareRegistry();
+    const effectiveTitle = String(savedTitle || reg[targetShareHash]?.title || "").trim();
+
+    const byUid = new Map();
+    sharePhotos.forEach((p) => {
+      const pUid = window.BatchPhotoDB.resolveUid(p);
+      if (!pUid) return;
+      if (!byUid.has(pUid)) byUid.set(pUid, []);
+      byUid.get(pUid).push(p);
+    });
+
+    const syntheticRecords = [];
+    let fallbackIdx = 1;
+    for (const [pUid, list] of byUid.entries()) {
+      const firstMeta = (list.find(x => x && x.meta) || {}).meta || {};
+      const rawSeqStr = prefix && pUid.startsWith(prefix) ? pUid.slice(prefix.length).split("_")[0] : "";
+      const parsedSeq = Number.parseInt(rawSeqStr, 10);
+      const seqNo = Number.isFinite(parsedSeq) && parsedSeq > 0 ? parsedSeq : fallbackIdx;
+      fallbackIdx += 1;
+      syntheticRecords.push({
+        uid: pUid,
+        seqNo,
+        custNo: firstMeta.custNo || (list[0] && list[0].custNo) || "",
+        addr: firstMeta.addr || "",
+        code: firstMeta.code || "",
+        pole: firstMeta.pole || "",
+        locType: "grid",
+        inspected: true,
+        extra: null
+      });
+    }
+    syntheticRecords.sort((a, b) => (a.seqNo || 0) - (b.seqNo || 0));
+
+    const validUids = new Set(syntheticRecords.map(r => r.uid));
+    const photosByUid = groupBatchPhotosByUid(sharePhotos, validUids);
+    const scope = { mode: "all", sortBy: "seq", layoutMode: "auto", onlyFiltered: false };
+    const filtered = filterBatchExportData(syntheticRecords, photosByUid, scope);
+    if (!filtered.totalPhotos) {
+      showToast("找不到可上傳的相片資料", "dup");
+      return false;
+    }
+
+    try {
+      setBatchExportProgress(5, "登入 Google 雲端準備搶救備份…");
+      showToast(`☁️ 正在登入 Google 並打包 ${filtered.totalPhotos} 張現場照片…`);
+
+      if (typeof window.__ensureBatchDriveAuth === "function") {
+        await window.__ensureBatchDriveAuth({
+          type: "batch_share_rescue_upload",
+          subType: "batch",
+          shareHash: targetShareHash,
+          shareTitle: effectiveTitle
+        });
+      }
+
+      if (typeof window.__uploadBatchResultZipToDrive !== "function") {
+        throw new Error("雲端上傳模組未載入完成，請重新整理後再試");
+      }
+
+      const prevIsShare = state.isReadOnlyShare;
+      const prevShareTitle = state.shareTitle;
+      let zipResult;
+      try {
+        state.isReadOnlyShare = true;
+        state.shareTitle = effectiveTitle;
+        zipResult = await buildBatchReportZip(filtered, scope, (pct, msg) => {
+          setBatchExportProgress(8 + Math.round((pct / 100) * 47), msg);
+        });
+      } finally {
+        state.isReadOnlyShare = prevIsShare;
+        state.shareTitle = prevShareTitle;
+      }
+
+      const todayKey = getTodayLocalDateKey();
+      const safeTitle = effectiveTitle ? effectiveTitle.replace(/[\\/:*?"<>|]/g, "_").trim() : "";
+      const safeTitlePart = safeTitle ? `${safeTitle}_` : "";
+      const rescueFileName = `現場拍照_搶救備份_${safeTitlePart}${todayKey}_共${filtered.totalPhotos}張.zip`;
+      const sizeText = `${(zipResult.zipBlob.size / (1024 * 1024)).toFixed(1)} MB`;
+      setBatchExportProgress(56, `正在上傳搶救備份至個人雲端（${sizeText}）…`);
+
+      const desc = `📸 派工分享作廢前搶救備份${effectiveTitle ? "【" + effectiveTitle + "】" : ""} · ${filtered.records.length} 戶 / ${filtered.totalPhotos} 張 · 含離線互動排版報告`;
+      await window.__uploadBatchResultZipToDrive({
+        blob: zipResult.zipBlob,
+        fileName: rescueFileName,
+        description: desc,
+        resumePayload: {
+          type: "batch_share_rescue_upload",
+          subType: "batch",
+          shareHash: targetShareHash,
+          shareTitle: effectiveTitle
+        },
+        onProgress: (pct) => {
+          const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)));
+          setBatchExportProgress(56 + Math.round(clamped * 0.42), `上傳搶救備份 ${clamped}%（${sizeText}）…`);
+        }
+      });
+
+      const clearedCount = await purgeShareLocalData(targetShareHash);
+      stripShareParamsFromUrl();
+      setBatchExportProgress(100, "已搶救上傳至雲端並清除本機暫存");
+      try {
+        if (typeof refreshAllBatchPhotoSlots === "function") await refreshAllBatchPhotoSlots();
+      } catch {}
+
+      const guideHtml = `
+        <div style="font-size:13px;line-height:1.6;color:#1e293b;">
+          <div style="background:#ecfdf5;border:1px solid #10b981;border-radius:6px;padding:8px 10px;color:#065f46;font-weight:700;margin-bottom:10px;">
+            ✅ 已將 <strong>${filtered.records.length} 戶 / ${filtered.totalPhotos} 張現場照片</strong>（含離線排版報告）搶救上傳至您的個人 Google 雲端硬碟！
+          </div>
+          <div><strong>📁 存放位置：</strong>我的雲端硬碟根目錄</div>
+          <div><strong>📦 檔案名稱：</strong><code>${escapeHtml(rescueFileName)}</code></div>
+          <div style="margin:6px 0 10px;font-size:12px;color:#475569;">🗑️ 已自動清除本機留存的 <strong>${clearedCount} 張</strong>作廢分享暫存相片與巡查紀錄。</div>
+          <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;font-size:12px;color:#334155;">
+            <strong>🖨️ 回公司電腦排版列印 3 步驟：</strong><br>
+            1. 電腦開啟您的 Google 雲端硬碟 → 下載此 ZIP 檔並解壓縮。<br>
+            2. 資料夾內點兩下打開 <strong><code>現場拍照報告.html</code></strong>。<br>
+            3. 可用電腦大螢幕調整順序／備註／總表，按右上角一鍵列印 PDF 交件！
+          </div>
+        </div>
+      `;
+      if (window.GlobalModal && window.GlobalModal.show) {
+        window.GlobalModal.show({
+          title: "☁️ 搶救上傳完成（已同步清除本機暫存）",
+          content: guideHtml,
+          type: "alert",
+          confirmText: "知道了"
+        });
+      } else {
+        showToast(`✅ 搶救備份已上傳至雲端並清除 ${clearedCount} 張暫存照片`);
+      }
+      return true;
+    } catch (err) {
+      console.error("作廢分享搶救上傳失敗：", err);
+      if (!String(err?.message || "").includes("已取消")) {
+        showToast("搶救上傳失敗：" + (err?.message || err) + "（本機相片已保留）", "error");
+      }
+      return false;
+    } finally {
+      setTimeout(() => hideBatchExportProgress(), 1500);
+    }
+  }
+
+  window.__resumeBatchShareRescueUpload = async function(shareHash = "", shareTitle = "") {
+    return rescueUploadRevokedSharePhotos(shareHash, shareTitle);
+  };
+
   function generateOfflineHtmlReport(records, archivedFileMap, options = {}) {
     const pagesHtml = buildA4ReportPagesHtml(records, (r) => {
       if (archivedFileMap instanceof Map) {
@@ -8663,11 +8847,7 @@
     }
 
     const doExit = async (clearSharePhotos) => {
-      let newHash = window.location.hash
-        .replace(/[#&]drive=[A-Za-z0-9_-]+/, "")
-        .replace(/[#&]share=[A-Za-z0-9_-]+/, "");
-      if (newHash === "#" || !newHash) newHash = "";
-      history.replaceState(null, "", window.location.pathname + window.location.search + newHash);
+      stripShareParamsFromUrl();
 
       if (clearSharePhotos && shareHash) {
         await purgeShareLocalData(shareHash);
@@ -8763,12 +8943,59 @@
         const res = await fetch(proxyUrl);
 
         if (res.status === 404) {
-          const clearedCount = await purgeShareLocalData(targetShareHash);
-          const clearedHint = clearedCount > 0 ? `<br><small style="color:#64748b;">已同步自動清除本機留存的 ${clearedCount} 張失效暫存相片。</small>` : "";
-          if (window.GlobalModal && window.GlobalModal.alert) {
-            window.GlobalModal.alert("❌ <strong>此現場巡查分享已被發布者刪除作廢！</strong><br><br>發布同仁已從 Google 雲端刪除此批次分享檔，該網址已永久失效。" + clearedHint);
+          if (window.__skipRevoked404PromptOnce) {
+            window.__skipRevoked404PromptOnce = false;
+            return false;
+          }
+          const sharePhotos = await getShareLocalPhotos(targetShareHash);
+          if (!sharePhotos.length) {
+            await purgeShareLocalData(targetShareHash);
+            if (window.GlobalModal && window.GlobalModal.alert) {
+              window.GlobalModal.alert("❌ <strong>此現場巡查分享已被發布者刪除作廢！</strong><br><br>發布同仁已從 Google 雲端刪除此批次分享檔，該網址已永久失效。");
+            } else {
+              alert("❌ 此現場巡查分享已被發布者刪除作廢！");
+            }
+            return false;
+          }
+
+          const reg = readShareRegistry();
+          const rawSavedTitle = reg[targetShareHash]?.title || "";
+          const savedTitleHint = rawSavedTitle ? `（${escapeHtml(rawSavedTitle)}）` : "";
+          if (window.GlobalModal && window.GlobalModal.show) {
+            const choice = await new Promise((resolve) => {
+              window.GlobalModal.show({
+                title: "⚠️ 此分享連結已遭發布者刪除作廢",
+                content: `<div style="font-size:13px;line-height:1.6;color:#1e293b;">
+                  發布同仁已從 Google 雲端刪除此派工分享檔${savedTitleHint}，<strong>未拍照的派工名單已無法開啟</strong>。<br><br>
+                  <div style="background:#fffbeb;border:1px solid #f59e0b;border-radius:6px;padding:8px 10px;color:#92400e;">
+                    📸 偵測到此裝置尚有您已拍攝的 <strong>${sharePhotos.length} 張現場照片</strong>！<br>
+                    為避免心血遺失，可先上傳備份至您的<strong>個人 Google 雲端硬碟</strong>，上傳完成後系統將自動清除本機暫存相片。
+                  </div>
+                </div>`,
+                type: "confirm",
+                confirmText: "☁️ 先上傳至雲端並清除",
+                discardText: "🗑️ 直接清除暫存相片",
+                cancelText: "稍後處理",
+                onConfirm: () => resolve("upload"),
+                onDiscard: () => resolve("purge"),
+                onCancel: () => resolve("later")
+              });
+            });
+            if (choice === "upload") {
+              await rescueUploadRevokedSharePhotos(targetShareHash, rawSavedTitle);
+            } else if (choice === "purge") {
+              const clearedCount = await purgeShareLocalData(targetShareHash);
+              stripShareParamsFromUrl();
+              showToast(`已清除本機 ${clearedCount} 張作廢分享暫存相片`);
+            } else {
+              showToast(`已暫時保留本機 ${sharePhotos.length} 張現場照片`, "dup");
+            }
           } else {
-            alert("❌ 此現場巡查分享已被發布者刪除作廢！");
+            const wantPurge = window.confirm(`❌ 此現場巡查分享已被發布者刪除作廢！\n\n本機尚有 ${sharePhotos.length} 張已拍攝的現場照片。\n按「確定」立即清除本機暫存相片；按「取消」暫時保留照片。`);
+            if (wantPurge) {
+              await purgeShareLocalData(targetShareHash);
+              stripShareParamsFromUrl();
+            }
           }
           return false;
         }

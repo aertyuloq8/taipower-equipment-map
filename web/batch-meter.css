@@ -2552,3 +2552,10 @@
 .batch-inapp-warn strong {
   color: #78350f;
 }
+
+@media (max-width: 768px) {
+  #batchA4ReportBtn,
+  #batchA4AutoRotateWrap {
+    display: none !important;
+  }
+}

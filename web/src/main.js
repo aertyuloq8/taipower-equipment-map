@@ -2262,7 +2262,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.26-tn";
+          verLink.textContent = "系統版本：v2.8.27-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -5487,6 +5487,9 @@ window.__appBooted = true;
         let resume = null;
         try { resume = JSON.parse(resumeRaw); } catch { /* ignore */ }
         if (!resume) return;
+        if (resume.type === "batch_share_rescue_upload") {
+          window.__skipRevoked404PromptOnce = true;
+        }
         window.__v2DriveResume = null;
         const run = () => {
           if (resume.subType === "batch") {
@@ -5517,6 +5520,13 @@ window.__appBooted = true;
               window.__resumeBatchShareResultUpload(resume.scope || null);
             } else {
               setTimeout(() => window.__resumeBatchShareResultUpload?.(resume.scope || null), 600);
+            }
+          } else if (resume.type === "batch_share_rescue_upload") {
+            window.__skipRevoked404PromptOnce = true;
+            if (window.__resumeBatchShareRescueUpload) {
+              window.__resumeBatchShareRescueUpload(resume.shareHash || "", resume.shareTitle || "");
+            } else {
+              setTimeout(() => window.__resumeBatchShareRescueUpload?.(resume.shareHash || "", resume.shareTitle || ""), 600);
             }
           }
           else GlobalModal.alert("Google 登入完成，請再按一次原本的功能。");
