@@ -2520,3 +2520,35 @@
   background: #f8fafc;
   padding: 0 6px;
 }
+
+.batch-share-exit-safe-btn {
+  width: 100%;
+  padding: 7px 10px;
+  min-height: 34px;
+  border-radius: 6px;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.batch-share-exit-safe-btn:hover {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.batch-inapp-warn {
+  background: #fffbeb;
+  border: 1px solid #f59e0b;
+  border-radius: 7px;
+  padding: 8px 10px;
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #92400e;
+}
+.batch-inapp-warn strong {
+  color: #78350f;
+}

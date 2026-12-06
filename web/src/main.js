@@ -2262,7 +2262,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.25-tn";
+          verLink.textContent = "系統版本：v2.8.26-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -5433,6 +5433,9 @@ window.__appBooted = true;
           try { sessionStorage.setItem("v2-drive-resume", JSON.stringify(resume)); }
           catch { /* 參數過大無法序列化時，登入完成後提示使用者重試 */ }
         }
+        if (location.hash && (/([#&])(drive|share)=/.test(location.hash))) {
+          try { sessionStorage.setItem("v2-drive-oauth-return-hash", location.hash); } catch {}
+        }
         sessionStorage.setItem("v2-drive-oauth-state", state);
         const redirectUri = encodeURIComponent(location.href.split("#")[0]);
         location.href =
@@ -5466,16 +5469,18 @@ window.__appBooted = true;
         const token = params.get("access_token");
         if (!token) return;
         const state = params.get("state");
+        const returnHash = sessionStorage.getItem("v2-drive-oauth-return-hash") || "";
+        sessionStorage.removeItem("v2-drive-oauth-return-hash");
         if (state && sessionStorage.getItem("v2-drive-oauth-state") !== state) {
           console.warn("Drive OAuth state 不符，忽略回跳");
-          history.replaceState(null, "", location.pathname + location.search);
+          history.replaceState(null, "", location.pathname + location.search + returnHash);
           return;
         }
         sessionStorage.removeItem("v2-drive-oauth-state");
         _driveAccessToken = token;
         const expiresIn = parseInt(params.get("expires_in") || "3600", 10);
         _driveTokenExpiresAt = Date.now() + Math.max(60, expiresIn - 60) * 1000;
-        history.replaceState(null, "", location.pathname + location.search);
+        history.replaceState(null, "", location.pathname + location.search + returnHash);
         const resumeRaw = sessionStorage.getItem("v2-drive-resume");
         sessionStorage.removeItem("v2-drive-resume");
         if (!resumeRaw) return;
@@ -5502,7 +5507,18 @@ window.__appBooted = true;
           else if (resume.type === "bookmark_upload") bookmarkDrive.upload(resume.subType);
           else if (resume.type === "bookmark_restore") bookmarkDrive.restore(resume.subType);
           else if (resume.type === "bookmark_delete") bookmarkDrive.deleteCloud(resume.subType);
-          else if (resume.type === "bookmark_share") bookmarkDrive.share(resume.subType);
+          else if (resume.type === "bookmark_share") {
+            bookmarkDrive.share(resume.subType, {
+              shareTitle: resume.shareTitle || "",
+              resetInspected: resume.resetInspected !== false,
+            });
+          } else if (resume.type === "batch_share_result_upload") {
+            if (window.__resumeBatchShareResultUpload) {
+              window.__resumeBatchShareResultUpload(resume.scope || null);
+            } else {
+              setTimeout(() => window.__resumeBatchShareResultUpload?.(resume.scope || null), 600);
+            }
+          }
           else GlobalModal.alert("Google 登入完成，請再按一次原本的功能。");
         };
         if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
@@ -6124,8 +6140,10 @@ window.__appBooted = true;
         const list = Array.isArray(allFiles) ? allFiles : [];
         if (type === "batch") {
           return list.filter(f =>
-            /批次電表|設備地圖收藏_批次電表|batch/i.test(f.name) &&
-            !/^批次匯出|巡檢紀錄|設備地圖備份|巡視紀錄|地籍|cadastre|門牌|address/i.test(f.name)
+            (/^\[分享\].*批次電表/i.test(f.name) || (
+              /批次電表|設備地圖收藏_批次電表|batch/i.test(f.name) &&
+              !/^批次匯出|巡檢紀錄|設備地圖備份|巡視紀錄|地籍|cadastre|門牌|address/i.test(f.name)
+            ))
           );
         }
         if (type === "address") {
@@ -6161,7 +6179,7 @@ window.__appBooted = true;
         if (fill) fill.style.width = Math.max(0, Math.min(100, Number(percent) || 0)) + "%";
         if (textEl) textEl.textContent = text || "";
         clearTimeout(_bookmarkDriveProgressTimers[type]);
-        _bookmarkDriveProgressTimers[type] = setTimeout(() => bookmarkDriveProgressHide(type), 45000);
+        _bookmarkDriveProgressTimers[type] = setTimeout(() => bookmarkDriveProgressHide(type), 120000);
       }
       function bookmarkDriveProgressHide(type) {
         clearTimeout(_bookmarkDriveProgressTimers[type]);
@@ -6435,6 +6453,7 @@ window.__appBooted = true;
               document.getElementById("gmCancelBtn").click();
             };
             const pickedId = await new Promise(resolve => {
+              bookmarkDriveProgressHide(type);
               GlobalModal.show({
                 title: `☁️ 選擇雲端「${cfg.label}」備份`,
                 content: `<div style="font-size:13px; color:#334155; margin-bottom:8px;">本機目前已有 <strong>${currentBookmarks.length}</strong> 筆「${cfg.label}」。請選擇要還原的檔案：</div>` + fileRows +
@@ -6550,6 +6569,7 @@ window.__appBooted = true;
 
             if (currentBookmarks.length > 0) {
               const mode = await new Promise(resolve => {
+                bookmarkDriveProgressHide(type);
                 GlobalModal.show({
                   title: "選擇還原方式",
                   content: `雲端備份有 <strong>${downloaded.length}</strong> 筆，本機目前已有 <strong>${currentBookmarks.length}</strong> 筆「${cfg.label}」。請選擇還原方式（點取消不會異動本機資料）：`,
@@ -6608,8 +6628,11 @@ window.__appBooted = true;
             }
             if (type === "batch" && window.BatchPhotoDB) {
               bookmarkDriveProgressUpdate("batch", 94, `寫入 ${pendingPhotoEntries.length} 張相片至本機…`);
-              if (bookmarkMode === "replace" && typeof window.BatchPhotoDB.clearAllPhotos === "function") {
-                try { await window.BatchPhotoDB.clearAllPhotos(); } catch {}
+              if (bookmarkMode === "replace") {
+                try {
+                  if (typeof window.BatchPhotoDB.clearOwnPhotos === "function") await window.BatchPhotoDB.clearOwnPhotos();
+                  else if (typeof window.BatchPhotoDB.clearAllPhotos === "function") await window.BatchPhotoDB.clearAllPhotos();
+                } catch {}
               }
               if (pendingPhotoEntries.length > 0) {
                 restoredPhotosCount = await window.BatchPhotoDB.importPhotoEntries(pendingPhotoEntries);
@@ -6701,6 +6724,7 @@ window.__appBooted = true;
               document.getElementById("gmCancelBtn").click();
             };
             const pickedIds = await new Promise(resolve => {
+              bookmarkDriveProgressHide(type);
               GlobalModal.show({
                 title: `🗑 選擇要移至垃圾桶的「${cfg.label}」備份`,
                 content: rows + `<div style="margin-top:8px; font-size:12px; color:#64748b;">可勾選多個備份移至雲端垃圾桶（30 天內皆可於本網頁救回，本機「${cfg.label}」不受任何影響）。</div>` +
@@ -6732,12 +6756,15 @@ window.__appBooted = true;
             if (!confirmed) return;
 
             let deleted = 0;
-            for (const id of pickedIds) {
+            for (let i = 0; i < pickedIds.length; i++) {
+              const id = pickedIds[i];
+              bookmarkDriveProgressUpdate(type, 15 + Math.round(((i + 1) / pickedIds.length) * 80), `移至垃圾桶 (${i + 1} / ${pickedIds.length})…`);
               try {
                 await trashDriveFile(id);
                 deleted++;
               } catch {}
             }
+            bookmarkDriveProgressUpdate(type, 100, "已移至垃圾桶");
             GlobalModal.alert(`已將 <strong>${deleted}</strong> 個雲端「${cfg.label}」備份移至垃圾桶（30 天內可於網頁內救回）。`);
           } catch (e) {
             console.error(`${cfg.label} 刪除失敗：`, e);
@@ -6837,13 +6864,15 @@ window.__appBooted = true;
           }
         },
 
-        async share(type = "batch") {
+        async share(type = "batch", options = {}) {
           const cfg = getBookmarkModuleConfig(type);
           const button = document.getElementById("batchShareBtn");
           const originalText = button ? button.textContent : "";
+          const shareTitle = String(options?.shareTitle || "").trim();
+          const resetInspected = options?.resetInspected !== false;
           if (button) { button.disabled = true; button.textContent = "☁️ 登入 Google 中…"; }
 
-          window.__v2DriveResume = { type: "bookmark_share", subType: type };
+          window.__v2DriveResume = { type: "bookmark_share", subType: type, shareTitle, resetInspected };
 
           let bookmarks = [];
           if (type === "batch") {
@@ -6862,28 +6891,50 @@ window.__appBooted = true;
           }
 
           try {
-            bookmarkDriveProgressUpdate(type, 8, "讀取雲端備份清單…");
+            bookmarkDriveProgressUpdate(type, 8, "登入 Google 雲端中…");
             await getDriveAccessToken();
+            bookmarkDriveProgressUpdate(type, 22, "整理派工分享清單…");
             if (button) button.textContent = "☁️ 建立分享中…";
 
             const now = new Date();
             const pad = (n) => String(n).padStart(2, "0");
             const timeStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
-            const fileName = `[分享] 批次電表_${bookmarks.length}只_${timeStr}.json`;
+            const safeTitle = shareTitle.replace(/[\\/:*?"<>|]/g, "_").trim();
+            const titlePart = safeTitle ? `${safeTitle}_` : "";
+            const fileName = `[分享] ${titlePart}批次電表_${bookmarks.length}只_${timeStr}.json`;
             const cleanBookmarks = bookmarks.map(r => {
               const copy = { ...r };
               delete copy.marker;
               delete copy._marker;
+              if (resetInspected) {
+                copy.inspected = false;
+                delete copy.inspectDate;
+              }
               return copy;
             });
-            const blob = new Blob([JSON.stringify(cleanBookmarks, null, 2)], { type: "application/json" });
-            const description = `🔗 現場巡查專用分享檔 (${bookmarks.length} 只電表) · 刪除此檔即作廢分享網址 · 建立於 ${now.toLocaleString("zh-TW")}`;
+            const sharePayload = {
+              version: 2,
+              shareTitle,
+              createdAt: now.toLocaleString("zh-TW"),
+              resetInspected,
+              records: cleanBookmarks,
+            };
+            const blob = new Blob([JSON.stringify(sharePayload, null, 2)], { type: "application/json" });
+            const titleDesc = shareTitle ? `【${shareTitle}】` : "";
+            const statusDesc = resetInspected ? "已重置全待跑" : "保留原進度";
+            const description = `🔗 現場巡查專用分享檔${titleDesc} (${bookmarks.length} 只電表 · ${statusDesc}) · 刪除此檔即作廢分享網址 · 建立於 ${now.toLocaleString("zh-TW")}`;
 
-            const uploaded = await uploadZipToDrive(blob, fileName, null, "application/json", description);
+            bookmarkDriveProgressUpdate(type, 30, "上傳分享檔 0%…");
+            const uploaded = await uploadZipToDrive(blob, fileName, (pct) => {
+              const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)));
+              bookmarkDriveProgressUpdate(type, 30 + Math.round(clamped * 0.42), `上傳分享檔 ${clamped}%…`);
+              if (button) button.textContent = `☁️ 上傳 ${clamped}%`;
+            }, "application/json", description);
             const fileId = uploaded?.id;
             if (!fileId) throw new Error("Google Drive 未回傳檔案識別碼");
 
             // 設定公開檢視權限 (anyone with link can read)
+            bookmarkDriveProgressUpdate(type, 78, "設定唯讀檢視權限…");
             try {
               await driveFetch("https://www.googleapis.com/drive/v3/files/" + fileId + "/permissions", {
                 method: "POST",
@@ -6894,10 +6945,12 @@ window.__appBooted = true;
               console.warn("設定公開權限警告：", permErr);
             }
 
+            bookmarkDriveProgressUpdate(type, 90, "產生防斷字短網址…");
             const targetUrl = `${location.origin}${location.pathname}#drive=${fileId}`;
             if (window.__showBatchShareModal) {
-              await window.__showBatchShareModal(targetUrl, bookmarks.length, fileName);
+              await window.__showBatchShareModal(targetUrl, bookmarks.length, fileName, shareTitle);
             }
+            bookmarkDriveProgressUpdate(type, 100, "分享連結建立完成");
           } catch (e) {
             console.error(`${cfg.label} 雲端分享失敗：`, e);
             if (!e.message.includes("已取消")) {
@@ -6911,6 +6964,21 @@ window.__appBooted = true;
         }
       };
       window.__bookmarkDrive = bookmarkDrive;
+      window.__ensureBatchDriveAuth = async function(resumePayload = null) {
+        if (resumePayload) window.__v2DriveResume = resumePayload;
+        return await getDriveAccessToken();
+      };
+      window.__uploadBatchResultZipToDrive = async function({ blob, fileName, description = "", onProgress = null, resumePayload = null } = {}) {
+        if (!blob || !fileName) throw new Error("缺少待上傳的成果檔案");
+        if (resumePayload) window.__v2DriveResume = resumePayload;
+        try {
+          await getDriveAccessToken();
+          return await uploadZipToDrive(blob, fileName, onProgress, "application/zip", description);
+        } finally {
+          window.__v2DriveResume = null;
+          clearDriveAccessToken();
+        }
+      };
 
       async function runSystemBackup(password = "") {
         const button = document.getElementById("exportSystemBtn");
@@ -8994,13 +9062,14 @@ function renderDefectStats() {
         // Async: upgrade from localStorage to IndexedDB if needed
         migrateInspectionToIdb();
         syncMobileMapControls();
+        const hasShareHash = /([#&])(drive|share)=/.test(location.hash || "") || /([?&])(drive|share)=/.test(location.search || "");
         try {
           const { meta, points } = await tryFetchData();
           state.meta = meta; state.points = points;
           await cacheEquipmentData(meta, points);
           fillAreas(); renderResults([]);
-          if (!hashMatch) map.setView([23.7, 120.95], 8);
-          if (!hashMatch && state.meta?.bounds) map.fitBounds(state.meta.bounds, { padding: [28, 28] });
+          if (!hashMatch && !hasShareHash) map.setView([23.7, 120.95], 8);
+          if (!hashMatch && !hasShareHash && state.meta?.bounds) map.fitBounds(state.meta.bounds, { padding: [28, 28] });
           renderer.redraw();
           updateNetworkNotice();
           setStatus("");
@@ -9011,8 +9080,8 @@ function renderDefectStats() {
             if (!cached) throw e;
             state.meta = cached.meta; state.points = cached.points;
             fillAreas(); renderResults([]);
-            if (!hashMatch) map.setView([23.7, 120.95], 8);
-            if (!hashMatch && state.meta?.bounds) map.fitBounds(state.meta.bounds, { padding: [28, 28] });
+            if (!hashMatch && !hasShareHash) map.setView([23.7, 120.95], 8);
+            if (!hashMatch && !hasShareHash && state.meta?.bounds) map.fitBounds(state.meta.bounds, { padding: [28, 28] });
             renderer.redraw();
             setOfflineNotice(`離線降級模式：已使用 ${formatDateTime(cached.cachedAt)} 的設備資料。紀錄、照片與備份仍可使用；地圖底圖可能無法載入。`);
             setStatus("");
