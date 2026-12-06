@@ -2262,7 +2262,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.29-tn";
+          verLink.textContent = "系統版本：v2.8.30-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -6146,15 +6146,24 @@ window.__appBooted = true;
         return null;
       }
 
-      function filterBookmarkDriveFiles(allFiles, type) {
+      function isBatchShareDriveFile(name) {
+        return /^\[分享\].*批次電表/i.test(String(name || ""));
+      }
+      function isBatchReportZipDriveFile(name) {
+        return /^現場拍照_.*\.zip$/i.test(String(name || ""));
+      }
+      function filterBookmarkDriveFiles(allFiles, type, { includeShare = true, includeReportZip = false } = {}) {
         const list = Array.isArray(allFiles) ? allFiles : [];
         if (type === "batch") {
-          return list.filter(f =>
-            (/^\[分享\].*批次電表/i.test(f.name) || (
-              /批次電表|設備地圖收藏_批次電表|batch/i.test(f.name) &&
-              !/^批次匯出|巡檢紀錄|設備地圖備份|巡視紀錄|地籍|cadastre|門牌|address/i.test(f.name)
-            ))
-          );
+          return list.filter(f => {
+            const name = String(f?.name || "");
+            if (isBatchShareDriveFile(name)) return Boolean(includeShare);
+            if (isBatchReportZipDriveFile(name)) return Boolean(includeReportZip);
+            return (
+              /批次電表|設備地圖收藏_批次電表|batch/i.test(name) &&
+              !/^批次匯出|巡檢紀錄|設備地圖備份|巡視紀錄|地籍|cadastre|門牌|address/i.test(name)
+            );
+          });
         }
         if (type === "address") {
           return list.filter(f =>
@@ -6169,6 +6178,17 @@ window.__appBooted = true;
           );
         }
         return list.filter(f => f.name && f.name.includes(type));
+      }
+
+      function triggerDirectBlobDownload(blob, fileName) {
+        const dlUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = dlUrl;
+        a.download = fileName || "download.zip";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(dlUrl); } catch {} }, 15000);
       }
 
       const BOOKMARK_DRIVE_SUMMARY_KEY = "tp_batch_drive_backup_summary_v1";
@@ -6411,7 +6431,7 @@ window.__appBooted = true;
               "&orderBy=createdTime desc&pageSize=100&fields=files(id,name,size,createdTime,description)"
             );
             const allFiles = (await resp.json()).files || [];
-            const files = filterBookmarkDriveFiles(allFiles, type);
+            const files = filterBookmarkDriveFiles(allFiles, type, { includeShare: false, includeReportZip: true });
 
             if (!files.length) {
               const openTrash = await new Promise(resolve => {
@@ -6447,9 +6467,16 @@ window.__appBooted = true;
             }
 
             const fileRows = files.map((f, i) => {
+              let badgeHtml = "";
+              if (type === "batch") {
+                badgeHtml = isBatchReportZipDriveFile(f.name)
+                  ? '<span style="background:#f3e8ff;color:#6d28d9;border:1px solid #d8b4fe;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;margin-right:4px;">📸 成果報告 ZIP (直接下載)</span>'
+                  : '<span style="background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;margin-right:4px;">💾 完整備份檔</span>';
+              }
               const desc = f.description ? `<br><span style="color:#0f766e;font-size:11px;">📋 ${escapeHtml(f.description)}</span>` : "";
               return '<label style="display:block; padding:8px 4px; border-bottom:1px solid #e2e8f0; cursor:pointer;">' +
                 '<input type="radio" name="bookmarkRestorePick" value="' + f.id + '"' + (i === 0 ? " checked" : "") + '> ' +
+                badgeHtml +
                 '<strong>' + escapeHtml(f.name) + '</strong><br>' +
                 '<span style="font-size:12px; color:#64748b; margin-left:20px;">' +
                 (f.createdTime ? new Date(f.createdTime).toLocaleString("zh-TW") : "") +
@@ -6457,42 +6484,98 @@ window.__appBooted = true;
                 '</span></label>';
             }).join("");
 
-            let openTrashRequested = false;
-            window.__v2BmDriveOpenTrash = () => {
-              openTrashRequested = true;
-              document.getElementById("gmCancelBtn").click();
-            };
-            const pickedId = await new Promise(resolve => {
+            const directReportBtnHtml = type === "batch"
+              ? '<button id="v2BmDriveDirectReportBtn" type="button" style="margin-top:8px; width:100%; padding:7px 8px; border:1px solid #c4b5fd; border-radius:6px; background:#f5f3ff; color:#6d28d9; font-size:12px; font-weight:700; cursor:pointer;" onclick="window.__v2BmDriveDirectReport()">📦 免還原，直接轉出報告 ZIP（含離線 HTML，不動本機資料）</button>'
+              : "";
+
+            const restorePick = await new Promise(resolve => {
+              let settled = false;
+              const finishPick = (res) => {
+                if (settled) return;
+                settled = true;
+                resolve(res);
+              };
+              window.__v2BmDriveOpenTrash = () => {
+                const gm = document.getElementById("globalModal");
+                if (gm) gm.style.display = "none";
+                finishPick({ id: "", action: "trash" });
+              };
+              window.__v2BmDriveDirectReport = () => {
+                const checked = document.querySelector('input[name="bookmarkRestorePick"]:checked');
+                const gm = document.getElementById("globalModal");
+                if (gm) gm.style.display = "none";
+                finishPick({ id: checked ? checked.value : "", action: "direct_report_zip" });
+              };
+
               bookmarkDriveProgressHide(type);
               GlobalModal.show({
                 title: `☁️ 選擇雲端「${cfg.label}」備份`,
-                content: `<div style="font-size:13px; color:#334155; margin-bottom:8px;">本機目前已有 <strong>${currentBookmarks.length}</strong> 筆「${cfg.label}」。請選擇要還原的檔案：</div>` + fileRows +
+                content: `<div style="font-size:13px; color:#334155; margin-bottom:8px;">本機目前已有 <strong>${currentBookmarks.length}</strong> 筆「${cfg.label}」。請選擇要操作的檔案（已自動隱藏無照片的分享派工檔）：</div>` +
+                  fileRows +
+                  directReportBtnHtml +
                   '<button type="button" style="margin-top:8px; width:100%; padding:6px 8px; border:1px solid #86efac; border-radius:5px; background:#f0fdf4; color:#166534; font-size:12px; font-weight:700; cursor:pointer;" onclick="window.__v2BmDriveOpenTrash()">♻️ 查看雲端垃圾桶</button>',
                 type: "confirm",
                 confirmText: "下載並還原",
                 cancelText: "取消",
                 onConfirm: () => {
                   const checked = document.querySelector('input[name="bookmarkRestorePick"]:checked');
-                  resolve(checked ? checked.value : "");
+                  finishPick({ id: checked ? checked.value : "", action: "restore" });
                 },
-                onCancel: () => resolve(""),
+                onCancel: () => finishPick({ id: "", action: "cancel" }),
               });
+
+              const syncRestorePickerButtons = () => {
+                if (type !== "batch") return;
+                const checked = document.querySelector('input[name="bookmarkRestorePick"]:checked');
+                const selFile = checked ? files.find(x => x.id === checked.value) : null;
+                const confirmBtn = document.getElementById("gmConfirmBtn");
+                const directBtn = document.getElementById("v2BmDriveDirectReportBtn");
+                if (selFile && isBatchReportZipDriveFile(selFile.name)) {
+                  if (confirmBtn) confirmBtn.textContent = "📥 直接下載 ZIP";
+                  if (directBtn) directBtn.style.display = "none";
+                } else {
+                  if (confirmBtn) confirmBtn.textContent = "下載並還原";
+                  if (directBtn) {
+                    const isZipBackup = Boolean(selFile && selFile.name && selFile.name.toLowerCase().endsWith(".zip"));
+                    directBtn.style.display = isZipBackup ? "block" : "none";
+                  }
+                }
+              };
+              document.querySelectorAll('input[name="bookmarkRestorePick"]').forEach(r => {
+                r.addEventListener("change", syncRestorePickerButtons);
+              });
+              syncRestorePickerButtons();
             });
 
-            if (openTrashRequested) {
+            if (restorePick.action === "trash") {
               await bookmarkDrive.openTrash(type, true);
               return;
             }
-            if (!pickedId) return;
+            const pickedId = restorePick.id;
+            if (!pickedId || restorePick.action === "cancel") return;
 
             if (button) button.textContent = "⬇️ 下載中…";
             const file = files.find(f => f.id === pickedId);
-            bookmarkDriveProgressUpdate(type, 15, "開始下載雲端備份…");
+            const isDirectReportFile = type === "batch" && file && isBatchReportZipDriveFile(file.name);
+            const isDirectConvertAction = type === "batch" && restorePick.action === "direct_report_zip";
+
+            bookmarkDriveProgressUpdate(type, 15, isDirectReportFile ? "開始下載成果報告 ZIP…" : "開始下載雲端備份…");
             const downloadBlob = await downloadDriveFile(pickedId, (pct) => {
               const clamped = Math.max(0, Math.min(100, Math.round(pct || 0)));
-              bookmarkDriveProgressUpdate(type, 15 + Math.round(clamped * 0.45), `下載雲端備份 ${clamped}%…`);
+              const basePct = isDirectReportFile ? 15 + Math.round(clamped * 0.8) : 15 + Math.round(clamped * 0.45);
+              bookmarkDriveProgressUpdate(type, basePct, `下載雲端檔案 ${clamped}%…`);
               if (button) button.textContent = `⬇️ 下載 ${clamped}%`;
             });
+
+            if (isDirectReportFile) {
+              triggerDirectBlobDownload(downloadBlob, file.name);
+              bookmarkDriveProgressUpdate("batch", 100, "成果報告 ZIP 已下載完成");
+              GlobalModal.alert(
+                `✅ 已直接從雲端下載成果報告 ZIP：<br><br><code>${escapeHtml(file.name)}</code><br><br>` +
+                `<div style="font-size:12px;color:#475569;">請至電腦「下載」資料夾解壓縮後，點兩下打開 <strong><code>現場拍照報告.html</code></strong> 即可排版列印。<br>（本機地圖原本的電表清單與相片完全未受影響）</div>`
+              );
+              return;
+            }
             let downloaded = null;
             let restoredPhotosCount = 0;
             let pendingPhotoEntries = [];
@@ -6570,6 +6653,29 @@ window.__appBooted = true;
             }
             if (!downloaded.length) {
               GlobalModal.alert("此雲端備份檔案為空（0 筆）。");
+              return;
+            }
+
+            if (isDirectConvertAction) {
+              if (!pendingPhotoEntries.length) {
+                GlobalModal.alert("此雲端備份檔不含現場相片，無法直接轉出相片報告 ZIP。");
+                return;
+              }
+              if (typeof window.__exportBatchReportZipFromBackup !== "function") {
+                GlobalModal.alert("報告轉出模組尚未就緒，請重新整理後再試。");
+                return;
+              }
+              bookmarkDriveProgressHide("batch");
+              if (button) button.textContent = "📦 轉出報告 ZIP…";
+              const exported = await window.__exportBatchReportZipFromBackup(downloaded, pendingPhotoEntries, {
+                onProgress: (pct, msg) => bookmarkDriveProgressUpdate("batch", pct, msg)
+              });
+              if (!exported) return;
+              bookmarkDriveProgressUpdate("batch", 100, "報告 ZIP 已直接下載");
+              GlobalModal.alert(
+                `✅ 已免還原直接從雲端備份轉出報告 ZIP：<br><br><code>${escapeHtml(exported.downloadName)}</code>（${exported.recordCount} 戶 / ${exported.photoCount} 張）<br><br>` +
+                `<div style="font-size:12px;color:#475569;">解壓縮後點兩下 <strong><code>現場拍照報告.html</code></strong> 即可排版列印。<br>（本機地圖原本的電表清單與相片完全未受影響）</div>`
+              );
               return;
             }
 
@@ -6694,7 +6800,7 @@ window.__appBooted = true;
               "&orderBy=createdTime desc&pageSize=100&fields=files(id,name,size,createdTime,description)"
             );
             const allFiles = (await resp.json()).files || [];
-            const files = filterBookmarkDriveFiles(allFiles, type);
+            const files = filterBookmarkDriveFiles(allFiles, type, { includeShare: true, includeReportZip: true });
 
             if (!files.length) {
               const openTrash = await new Promise(resolve => {
@@ -6713,10 +6819,13 @@ window.__appBooted = true;
             }
 
             const rows = files.map((f) => {
-              const isShareFile = f.name.startsWith("[分享]");
+              const isShareFile = isBatchShareDriveFile(f.name);
+              const isReportZip = isBatchReportZipDriveFile(f.name);
               const shareBadge = isShareFile
-                ? '<span style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;margin-right:4px;">🔗 分享網址 (移至垃圾桶即失效)</span>'
-                : '<span style="background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;margin-right:4px;">💾 備份檔</span>';
+                ? '<span style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;margin-right:4px;">🔗 分享網址 (立即永久刪除作廢)</span>'
+                : (isReportZip
+                    ? '<span style="background:#f3e8ff;color:#6d28d9;border:1px solid #d8b4fe;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;margin-right:4px;">📸 成果報告 ZIP (垃圾桶 30 天)</span>'
+                    : '<span style="background:#f0fdf4;color:#166534;border:1px solid #bbf7d0;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:700;margin-right:4px;">💾 備份檔 (垃圾桶 30 天)</span>');
               const desc = f.description ? `<br><span style="color:#0f766e;font-size:11px;">📋 ${escapeHtml(f.description)}</span>` : "";
               return '<label style="display:block; padding:8px 4px; border-bottom:1px solid #e2e8f0; cursor:pointer;">' +
                 '<input type="checkbox" name="bookmarkDriveDeletePick" value="' + f.id + '"> ' +
@@ -6736,11 +6845,11 @@ window.__appBooted = true;
             const pickedIds = await new Promise(resolve => {
               bookmarkDriveProgressHide(type);
               GlobalModal.show({
-                title: `🗑 選擇要移至垃圾桶的「${cfg.label}」備份`,
-                content: rows + `<div style="margin-top:8px; font-size:12px; color:#64748b;">可勾選多個備份移至雲端垃圾桶（30 天內皆可於本網頁救回，本機「${cfg.label}」不受任何影響）。</div>` +
-                  '<button type="button" style="margin-top:8px; width:100%; padding:6px 8px; border:1px solid #86efac; border-radius:5px; background:#f0fdf4; color:#166534; font-size:12px; font-weight:700; cursor:pointer;" onclick="window.__v2BmDriveOpenTrash()">♻️ 查看雲端垃圾桶（救回誤刪檔案）</button>',
+                title: `🗑️ 選擇要刪除的「${cfg.label}」雲端檔案`,
+                content: rows + `<div style="margin-top:8px; font-size:12px; color:#64748b;">• <strong>🔗 分享網址</strong>：刪除後<strong>立即永久刪除作廢</strong>（連結瞬間 404 失效，不進回收桶，本機母檔不受影響）。<br>• <strong>💾 備份檔／📸 成果檔</strong>：移至雲端垃圾桶保留 30 天（本機「${cfg.label}」不受影響）。</div>` +
+                  '<button type="button" style="margin-top:8px; width:100%; padding:6px 8px; border:1px solid #86efac; border-radius:5px; background:#f0fdf4; color:#166534; font-size:12px; font-weight:700; cursor:pointer;" onclick="window.__v2BmDriveOpenTrash()">♻️ 查看雲端垃圾桶（救回誤刪備份檔）</button>',
                 type: "confirm",
-                confirmText: "移至垃圾桶",
+                confirmText: "確認刪除",
                 cancelText: "取消",
                 onConfirm: () => {
                   const checked = [...document.querySelectorAll('input[name="bookmarkDriveDeletePick"]:checked')];
@@ -6756,26 +6865,51 @@ window.__appBooted = true;
             }
             if (!pickedIds.length) return;
 
+            const pickedFiles = pickedIds.map(id => files.find(f => f.id === id)).filter(Boolean);
+            const shareIds = pickedFiles.filter(f => isBatchShareDriveFile(f.name)).map(f => f.id);
+            const trashIds = pickedFiles.filter(f => !isBatchShareDriveFile(f.name)).map(f => f.id);
+            const confirmMsgParts = [];
+            if (shareIds.length > 0) {
+              confirmMsgParts.push(`• <strong>${shareIds.length} 個分享連結檔</strong>將<strong>立即永久刪除作廢</strong>（外部連結瞬間 404 失效，無法從垃圾桶復原，您的本機母檔安全保留）。`);
+            }
+            if (trashIds.length > 0) {
+              confirmMsgParts.push(`• <strong>${trashIds.length} 個備份／成果檔</strong>將移至雲端垃圾桶（30 天內皆可於本網頁救回）。`);
+            }
+
             const confirmed = await new Promise(resolve => {
               GlobalModal.confirm(
-                `確定將所選的 <strong>${pickedIds.length}</strong> 個「${cfg.label}」雲端備份移至垃圾桶？<br>30 天內皆可於本網頁「♻️ 雲端垃圾桶」救回（本機資料不受影響）。`,
+                confirmMsgParts.join("<br>"),
                 () => resolve(true),
                 () => resolve(false)
               );
             });
             if (!confirmed) return;
 
-            let deleted = 0;
+            let deletedShare = 0;
+            let trashedNormal = 0;
             for (let i = 0; i < pickedIds.length; i++) {
               const id = pickedIds[i];
-              bookmarkDriveProgressUpdate(type, 15 + Math.round(((i + 1) / pickedIds.length) * 80), `移至垃圾桶 (${i + 1} / ${pickedIds.length})…`);
+              const isShare = shareIds.includes(id);
+              bookmarkDriveProgressUpdate(
+                type,
+                15 + Math.round(((i + 1) / pickedIds.length) * 80),
+                `${isShare ? "永久作廢分享檔" : "移至垃圾桶"} (${i + 1} / ${pickedIds.length})…`
+              );
               try {
-                await trashDriveFile(id);
-                deleted++;
+                if (isShare) {
+                  await permanentlyDeleteDriveFile(id);
+                  deletedShare++;
+                } else {
+                  await trashDriveFile(id);
+                  trashedNormal++;
+                }
               } catch {}
             }
-            bookmarkDriveProgressUpdate(type, 100, "已移至垃圾桶");
-            GlobalModal.alert(`已將 <strong>${deleted}</strong> 個雲端「${cfg.label}」備份移至垃圾桶（30 天內可於網頁內救回）。`);
+            bookmarkDriveProgressUpdate(type, 100, "刪除完成");
+            const doneParts = [];
+            if (deletedShare > 0) doneParts.push(`已立即永久刪除並作廢 <strong>${deletedShare}</strong> 個分享連結檔（連結已立刻失效）`);
+            if (trashedNormal > 0) doneParts.push(`已將 <strong>${trashedNormal}</strong> 個雲端備份／成果檔移至垃圾桶（30 天內可救回）`);
+            GlobalModal.alert(doneParts.join("<br>") || "已完成雲端檔案處理。");
           } catch (e) {
             console.error(`${cfg.label} 刪除失敗：`, e);
             if (!e.message.includes("已取消")) {
@@ -6798,7 +6932,7 @@ window.__appBooted = true;
               "&orderBy=createdTime desc&pageSize=100&fields=files(id,name,size,createdTime,description)"
             );
             const allFiles = (await resp.json()).files || [];
-            const files = filterBookmarkDriveFiles(allFiles, type);
+            const files = filterBookmarkDriveFiles(allFiles, type, { includeShare: true, includeReportZip: true });
             if (!files.length) {
               GlobalModal.alert(`雲端垃圾桶目前沒有「${cfg.label}」備份檔。`);
               return;

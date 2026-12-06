@@ -5178,7 +5178,7 @@
           <div style="margin-bottom:10px;"><strong>📦 檔案名稱：</strong><code>${escapeHtml(downloadName)}</code></div>
           <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;font-size:12px;color:#334155;">
             <strong>🖨️ 回公司電腦排版列印 3 步驟：</strong><br>
-            1. 電腦開啟您的 Google 雲端硬碟 → 下載此 ZIP 檔並解壓縮。<br>
+            1. 電腦開啟本地圖網頁 → 點「<strong>☁️ 雲端還原</strong>」一鍵下載此 ZIP（或開 Google 雲端硬碟下載）並解壓縮。<br>
             2. 資料夾內點兩下打開 <strong><code>現場拍照報告.html</code></strong>。<br>
             3. 可用電腦大螢幕調整順序／備註／總表，按右上角一鍵列印 PDF 交件！
           </div>
@@ -5367,7 +5367,7 @@
           <div style="margin:6px 0 10px;font-size:12px;color:#475569;">🗑️ 已自動清除本機留存的 <strong>${clearedCount} 張</strong>作廢分享暫存相片與巡查紀錄。</div>
           <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;font-size:12px;color:#334155;">
             <strong>🖨️ 回公司電腦排版列印 3 步驟：</strong><br>
-            1. 電腦開啟您的 Google 雲端硬碟 → 下載此 ZIP 檔並解壓縮。<br>
+            1. 電腦開啟本地圖網頁 → 點「<strong>☁️ 雲端還原</strong>」一鍵下載此 ZIP（或開 Google 雲端硬碟下載）並解壓縮。<br>
             2. 資料夾內點兩下打開 <strong><code>現場拍照報告.html</code></strong>。<br>
             3. 可用電腦大螢幕調整順序／備註／總表，按右上角一鍵列印 PDF 交件！
           </div>
@@ -5397,6 +5397,73 @@
 
   window.__resumeBatchShareRescueUpload = async function(shareHash = "", shareTitle = "") {
     return rescueUploadRevokedSharePhotos(shareHash, shareTitle);
+  };
+
+  window.__exportBatchReportZipFromBackup = async function(rawRecords, photoEntries, options = {}) {
+    if (!Array.isArray(rawRecords) || !rawRecords.length) {
+      showToast("雲端備份檔案無有效電表資料", "dup");
+      return null;
+    }
+    const clonedRecords = normalizeImportedRecords(rawRecords.map(r => ({ ...r, extra: r.extra ? { ...r.extra } : {} })));
+    const validUids = new Set(clonedRecords.map(r => r.uid));
+    const photosByUid = groupBatchPhotosByUid(Array.isArray(photoEntries) ? photoEntries : [], validUids);
+
+    const prevIsShare = state.isReadOnlyShare;
+    const prevShareTitle = state.shareTitle;
+    let scope = null;
+    try {
+      state.isReadOnlyShare = false;
+      state.shareTitle = "";
+      scope = await promptBatchExportScope("zip", clonedRecords, photosByUid);
+    } finally {
+      state.isReadOnlyShare = prevIsShare;
+      state.shareTitle = prevShareTitle;
+    }
+    if (!scope) return null;
+
+    const filtered = filterBatchExportData(clonedRecords, photosByUid, scope);
+    if (!filtered.totalPhotos) {
+      showToast("所選範圍沒有任何照片可匯出！", "dup");
+      return null;
+    }
+
+    try {
+      setBatchExportProgress(5, "從雲端備份轉出報告 ZIP 中…");
+      let zipRes;
+      try {
+        state.isReadOnlyShare = false;
+        state.shareTitle = "";
+        zipRes = await buildBatchReportZip(filtered, scope, (pct, msg) => {
+          setBatchExportProgress(pct, msg);
+          if (typeof options.onProgress === "function") options.onProgress(pct, msg);
+        });
+      } finally {
+        state.isReadOnlyShare = prevIsShare;
+        state.shareTitle = prevShareTitle;
+      }
+
+      const url = URL.createObjectURL(zipRes.zipBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = zipRes.downloadName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 15000);
+      setBatchExportProgress(100, "已完成報告 ZIP 轉出");
+      showToast(`✅ 已直接轉出報告 ZIP：${zipRes.downloadName}`);
+      return {
+        downloadName: zipRes.downloadName,
+        recordCount: filtered.records.length,
+        photoCount: filtered.totalPhotos
+      };
+    } catch (err) {
+      console.error("雲端備份轉出報告 ZIP 失敗：", err);
+      showToast("轉出報告 ZIP 失敗：" + (err?.message || err), "error");
+      return null;
+    } finally {
+      setTimeout(() => hideBatchExportProgress(), 1500);
+    }
   };
 
   function generateOfflineHtmlReport(records, archivedFileMap, options = {}) {
