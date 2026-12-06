@@ -3748,6 +3748,11 @@
         btn.setAttribute("aria-pressed", String(active));
       });
     }
+    const advWmLabel = document.getElementById("batchAdvWmLabel");
+    if (advWmLabel) {
+      const labelMap = { overlay: "浮水印：內嵌底部", extend: "浮水印：底部延伸", off: "浮水印：關閉" };
+      advWmLabel.textContent = labelMap[mode] || "浮水印：內嵌底部";
+    }
   }
 
   async function refreshBatchPhotoSlotsForUid(uid) {
@@ -8230,8 +8235,9 @@
       const map = getMap();
       if (map && state.records.length > 0) {
         if (!state.showLabels) {
-          toggleBatchLabels(true); // 點擊全體視野時自動還原顯示
+          toggleBatchLabels(true); // 點擊全體視野時自動還原批次標記
         }
+        hideBackgroundPoleLabels(); // 總覽整批點位時一併隱藏底圖設備標籤，保持地圖清爽
         const bounds = getBatchRecordsBounds();
         if (bounds && bounds.isValid()) {
           map.fitBounds(bounds, { padding: [50, 50], maxZoom: 18 });
@@ -9147,6 +9153,7 @@
     if (!state.isReadOnlyShare) return;
 
     // 1. 隱藏巡查排程列上的清除全部按鈕與嚴禁外洩的母檔匯出／備份按鈕
+    document.getElementById("batchExportGrid")?.classList.add("is-share-mode");
     if (controls.clearAllBtn) controls.clearAllBtn.style.display = "none";
     if (controls.exportBtn) controls.exportBtn.style.display = "none";
     const backupAccordion = document.getElementById("batchBackupAccordion");
@@ -9248,6 +9255,7 @@
 
       document.getElementById("batchShareBanner")?.remove();
       document.getElementById("batchInAppBrowserWarn")?.remove();
+      document.getElementById("batchExportGrid")?.classList.remove("is-share-mode");
       if (controls.shareUploadResultBtn) controls.shareUploadResultBtn.style.display = "none";
       if (controls.shareExitSection) controls.shareExitSection.style.display = "none";
 

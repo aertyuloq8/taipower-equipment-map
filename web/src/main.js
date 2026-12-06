@@ -2262,7 +2262,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.31-tn";
+          verLink.textContent = "系統版本：v2.8.32-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -6485,7 +6485,7 @@ window.__appBooted = true;
             }).join("");
 
             const directReportBtnHtml = type === "batch"
-              ? '<button id="v2BmDriveDirectReportBtn" type="button" style="margin-top:8px; width:100%; padding:7px 8px; border:1px solid #c4b5fd; border-radius:6px; background:#f5f3ff; color:#6d28d9; font-size:12px; font-weight:700; cursor:pointer;" onclick="window.__v2BmDriveDirectReport()">📦 免還原，直接轉出報告 ZIP（含離線 HTML，不動本機資料）</button>'
+              ? '<button id="v2BmDriveDirectReportBtn" type="button" style="margin-top:8px; width:100%; padding:8px 10px; border:1px solid #c4b5fd; border-radius:6px; background:#f5f3ff; color:#6d28d9; cursor:pointer; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; line-height:1.35;" onclick="window.__v2BmDriveDirectReport()"><span style="font-size:12.5px; font-weight:700;">📦 免還原，直接轉出報告 ZIP</span><span style="font-size:11px; font-weight:500; color:#7c3aed;">含離線 HTML 排版報告・不更動本機地圖資料</span></button>'
               : "";
 
             const restorePick = await new Promise(resolve => {
@@ -6537,7 +6537,7 @@ window.__appBooted = true;
                   if (confirmBtn) confirmBtn.textContent = "下載並還原";
                   if (directBtn) {
                     const isZipBackup = Boolean(selFile && selFile.name && selFile.name.toLowerCase().endsWith(".zip"));
-                    directBtn.style.display = isZipBackup ? "block" : "none";
+                    directBtn.style.display = isZipBackup ? "flex" : "none";
                   }
                 }
               };
