@@ -2,23 +2,27 @@
 // 沿用 archive-worker.js 的 importScripts + postMessage 模式
 
 self.onmessage = async (event) => {
-  const { id, urls } = event.data || {};
-  if (!id || !Array.isArray(urls)) return;
+  const { id, urls, rawText } = event.data || {};
+  if (!id || (typeof rawText !== "string" && !Array.isArray(urls))) return;
 
   try {
     let points = null;
     let lastError = null;
 
-    for (const url of urls) {
-      try {
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) throw new Error(`points ${res.status}`);
-        // 用 text() 再 JSON.parse 與主線程原本行為一致，但在 Worker 執行
-        const text = await res.text();
-        points = JSON.parse(text);
-        break;
-      } catch (e) {
-        lastError = e;
+    if (typeof rawText === "string") {
+      points = JSON.parse(rawText);
+    } else {
+      for (const url of urls) {
+        try {
+          const res = await fetch(url, { cache: "no-store" });
+          if (!res.ok) throw new Error(`points ${res.status}`);
+          // 用 text() 再 JSON.parse 與主線程原本行為一致，但在 Worker 執行
+          const text = await res.text();
+          points = JSON.parse(text);
+          break;
+        } catch (e) {
+          lastError = e;
+        }
       }
     }
 

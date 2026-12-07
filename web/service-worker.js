@@ -1,4 +1,5 @@
-const CACHE_NAME = "equipment-map-photo-edition-r82";
+const CACHE_NAME = "equipment-map-photo-edition-r83";
+const DATA_CACHE_NAME = "equipment-map-data-v1";
 const TILE_CACHE_NAME = "equipment-map-tiles-v1";
 const TILE_CACHE_MAX = 5000;
 const TILE_CACHE_TRIM = 4000;
@@ -109,20 +110,22 @@ self.addEventListener("fetch", (event) => {
           })
           .catch(() => caches.match(request, { ignoreSearch: true }).then(cached => cached || caches.match("./index.html")))
       : isPointsData
-        // points.json：networkFirst + cacheFallback（Worker 載入用，確保拿最新）
+        // points.json：networkFirst + cacheFallback（獨立存於 DATA_CACHE_NAME，不隨 SW 版號被清掉）
         // 8 秒拿不到就用快取：弱網時不用乾等瀏覽器預設超時
         ? fetch(request, { cache: "no-store", signal: AbortSignal.timeout(8000) })
             .then((response) => {
               if (response.ok) {
                 const clone = response.clone();
-                return caches.open(CACHE_NAME)
+                return caches.open(DATA_CACHE_NAME)
                   .then(cache => cache.put(request, clone))
                   .then(() => response)
                   .catch(() => response);
               }
               return response;
             })
-            .catch(() => caches.match(request, { ignoreSearch: true }))
+            .catch(() => caches.open(DATA_CACHE_NAME)
+              .then(cache => cache.match(request, { ignoreSearch: true }))
+              .then(cached => cached || caches.match(request, { ignoreSearch: true })))
         : (isMetaData || isDropdownData || isCadastreAsset || isSyncAsset || isBatchAsset || isArchiveWorker)
         ? fetch(request, { cache: "no-store" })
             .then((response) => {

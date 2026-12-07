@@ -2262,7 +2262,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.33-tn";
+          verLink.textContent = "系統版本：v2.8.34-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -8342,8 +8342,13 @@ window.__appBooted = true;
         drawCount.textContent    = formatNumber(state.drawnItems.length);
       }
       function fillAreas() {
+        const prevValue = areaSelect.value;
+        while (areaSelect.options.length > 1) areaSelect.remove(1);
         for (const area of state.meta?.areas || []) {
           const option = document.createElement("option"); option.value = area.name; option.textContent = `${area.name} (${formatNumber(area.count)})`; areaSelect.append(option);
+        }
+        if (prevValue && Array.from(areaSelect.options).some(opt => opt.value === prevValue)) {
+          areaSelect.value = prevValue;
         }
       }
 
@@ -9103,6 +9108,7 @@ function renderDefectStats() {
           points: "https://aertyuloq8.github.io/taipower-equipment-map/data/points.json" },
       ];
       const DATA_VERSION_KEY = "tp_data_version_v1";
+      const DATA_CACHE_NAME = "equipment-map-data-v1";
 
       function readDataVersion() {
         try { return JSON.parse(localStorage.getItem(DATA_VERSION_KEY) || "null"); }
@@ -9118,30 +9124,48 @@ function renderDefectStats() {
         } catch (e) { /* ignore */ }
       }
 
-      async function loadPointsWithVersion(meta, urls) {
+      async function runPointsWorker(payload) {
+        const worker = new Worker(new URL("./workers/points-worker.js", import.meta.url));
+        return await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => { worker.terminate(); reject(new Error("points 解析逾時")); }, 60000);
+          worker.onmessage = (e) => {
+            const msg = e.data || {};
+            if (msg.id !== "points") return;
+            clearTimeout(timer);
+            worker.terminate();
+            if (msg.type === "done" && Array.isArray(msg.points)) resolve(msg.points);
+            else reject(new Error(msg.error || "points 解析失敗"));
+          };
+          worker.onerror = (err) => { clearTimeout(timer); worker.terminate(); reject(new Error(err.message || "points Worker 錯誤")); };
+          worker.postMessage({ id: "points", ...payload });
+        });
+      }
+
+      async function loadPointsWithVersion(meta, urls, { forceNetwork = false } = {}) {
         const version = readDataVersion();
-        if (version && meta.pointsHash && version.pointsHash === meta.pointsHash) {
-          const cached = await caches.match(new URL(urls.points, window.location.href)).catch(() => null);
-          if (cached?.ok) return cached.json();
+        const reqUrl = new URL(urls.points, window.location.href);
+        if (!forceNetwork && version && meta.pointsHash && version.pointsHash === meta.pointsHash) {
+          let cached = null;
+          try {
+            const dataCache = await caches.open(DATA_CACHE_NAME);
+            cached = await dataCache.match(reqUrl, { ignoreSearch: true });
+          } catch (e) { /* ignore */ }
+          if (!cached) {
+            cached = await caches.match(reqUrl, { ignoreSearch: true }).catch(() => null);
+          }
+          if (cached?.ok) {
+            const rawText = await cached.text();
+            try {
+              return await runPointsWorker({ rawText });
+            } catch (workerErr) {
+              console.warn("points Worker 解析快取失敗，退回主線程：", workerErr.message);
+              return JSON.parse(rawText);
+            }
+          }
         }
         // 主線程 fetch + JSON.parse 會凍結 UI，改用 Worker 解析
-        const worker = new Worker(new URL("./workers/points-worker.js", import.meta.url));
         try {
-          return await new Promise((resolve, reject) => {
-            const timer = setTimeout(() => { worker.terminate(); reject(new Error("points 解析逾時")); }, 60000);
-            worker.onmessage = (e) => {
-              const msg = e.data || {};
-              if (msg.id !== "points") return;
-              clearTimeout(timer);
-              worker.terminate();
-              if (msg.type === "done" && Array.isArray(msg.points)) resolve(msg.points);
-              else reject(new Error(msg.error || "points 解析失敗"));
-            };
-            worker.onerror = (err) => { clearTimeout(timer); worker.terminate(); reject(new Error(err.message || "points Worker 錯誤")); };
-            // 傳絕對 URL（基於頁面位置），避免 Worker 內 fetch 相對路徑解析錯誤
-            const absUrl = new URL(urls.points, window.location.href).href;
-            worker.postMessage({ id: "points", urls: [absUrl] });
-          });
+          return await runPointsWorker({ urls: [reqUrl.href] });
         } catch (e) {
           // Worker 失敗時退回主線程直接載入，確保功能不中斷
           console.warn("points Worker 載入失敗，退回主線程：", e.message);
@@ -9159,7 +9183,19 @@ function renderDefectStats() {
 
       async function getCachedEquipmentData() {
         const cached = await getAppDataRecord(EQUIPMENT_CACHE_ID);
-        return cached?.value?.meta && Array.isArray(cached.value.points) ? cached.value : null;
+        return cached?.value?.meta && Array.isArray(cached.value.points) && cached.value.points.length > 0 ? cached.value : null;
+      }
+
+      function applyEquipmentData(meta, points, { fitView = false, resetResults = false, hasShareHash = false } = {}) {
+        state.meta = meta;
+        state.points = points;
+        fillAreas();
+        if (resetResults) renderResults([]);
+        if (fitView && !hashMatch && !hasShareHash) {
+          map.setView([23.7, 120.95], 8);
+          if (state.meta?.bounds) map.fitBounds(state.meta.bounds, { padding: [28, 28] });
+        }
+        renderer.redraw();
       }
 
       function setOfflineNotice(message = "") {
@@ -9205,6 +9241,40 @@ function renderDefectStats() {
         throw lastError || new Error("所有資料來源皆無法連線，請檢查網路或資料目錄是否存在。");
       }
 
+      async function checkEquipmentUpdatesInBackground(localMeta) {
+        if (navigator.onLine === false) return { status: "offline" };
+        for (const urls of DATA_URLS) {
+          try {
+            const metaRes = await fetch(urls.meta, { cache: "no-cache" });
+            if (!metaRes.ok) continue;
+            const remoteMeta = await metaRes.json();
+            const localHash = String(localMeta?.pointsHash || "");
+            const remoteHash = String(remoteMeta?.pointsHash || "");
+            if (remoteHash && localHash && remoteHash === localHash) {
+              writeDataVersion(remoteMeta);
+              if (remoteMeta.addrUpdated !== localMeta?.addrUpdated) {
+                state.meta = remoteMeta;
+                fillAreas();
+              }
+              return { status: "up-to-date" };
+            }
+            const freshPoints = await loadPointsWithVersion(remoteMeta, urls, { forceNetwork: true });
+            applyEquipmentData(remoteMeta, freshPoints, { fitView: false, resetResults: false });
+            window.__equipmentCacheWritePromise = cacheEquipmentData(remoteMeta, freshPoints);
+            await window.__equipmentCacheWritePromise;
+            writeDataVersion(remoteMeta);
+            setStatus("已背景更新最新設備資料");
+            window.setTimeout(() => {
+              if (statusBox.textContent === "已背景更新最新設備資料") setStatus("");
+            }, 2500);
+            return { status: "updated", count: freshPoints.length };
+          } catch (e) {
+            console.warn("背景檢查設備更新失敗，切換備用：", urls.meta, e.message);
+          }
+        }
+        return { status: "failed" };
+      }
+
       async function init() {
         setStatus("載入設備資料...");
 		initSidebarForm(); // ★ 加入這行，初始化編輯表單內容
@@ -9213,29 +9283,27 @@ function renderDefectStats() {
         migrateInspectionToIdb();
         syncMobileMapControls();
         const hasShareHash = /([#&])(drive|share)=/.test(location.hash || "") || /([?&])(drive|share)=/.test(location.search || "");
-        try {
-          const { meta, points } = await tryFetchData();
-          state.meta = meta; state.points = points;
-          await cacheEquipmentData(meta, points);
-          fillAreas(); renderResults([]);
-          if (!hashMatch && !hasShareHash) map.setView([23.7, 120.95], 8);
-          if (!hashMatch && !hasShareHash && state.meta?.bounds) map.fitBounds(state.meta.bounds, { padding: [28, 28] });
-          renderer.redraw();
-          updateNetworkNotice();
+        const idbCached = await getCachedEquipmentData().catch(() => null);
+        if (idbCached) {
+          applyEquipmentData(idbCached.meta, idbCached.points, { fitView: true, resetResults: true, hasShareHash });
+          window.__equipmentBootSource = "idb-cache";
+          if (navigator.onLine === false) {
+            setOfflineNotice(`離線降級模式：已使用 ${formatDateTime(idbCached.cachedAt)} 的設備資料。紀錄、照片與備份仍可使用；地圖底圖可能無法載入。`);
+          } else {
+            updateNetworkNotice();
+          }
           setStatus("");
-        } catch (e) {
-          console.error(e);
+          window.__equipmentUpdatePromise = checkEquipmentUpdatesInBackground(idbCached.meta);
+        } else {
           try {
-            const cached = await getCachedEquipmentData();
-            if (!cached) throw e;
-            state.meta = cached.meta; state.points = cached.points;
-            fillAreas(); renderResults([]);
-            if (!hashMatch && !hasShareHash) map.setView([23.7, 120.95], 8);
-            if (!hashMatch && !hasShareHash && state.meta?.bounds) map.fitBounds(state.meta.bounds, { padding: [28, 28] });
-            renderer.redraw();
-            setOfflineNotice(`離線降級模式：已使用 ${formatDateTime(cached.cachedAt)} 的設備資料。紀錄、照片與備份仍可使用；地圖底圖可能無法載入。`);
+            const { meta, points } = await tryFetchData();
+            applyEquipmentData(meta, points, { fitView: true, resetResults: true, hasShareHash });
+            window.__equipmentBootSource = "network";
+            updateNetworkNotice();
             setStatus("");
-          } catch (cacheError) {
+            window.__equipmentCacheWritePromise = cacheEquipmentData(meta, points);
+          } catch (e) {
+            console.error(e);
             setStatus("⚠️ 設備資料載入失敗：" + e.message);
           }
         }
@@ -9274,7 +9342,7 @@ function renderDefectStats() {
         });
 
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./service-worker.js?rev=54', { scope: './' })
+          navigator.serviceWorker.register('./service-worker.js?rev=55', { scope: './' })
             .then((registration) => {
               console.log('✅ PWA 離線核心註冊成功，範圍:', registration.scope);
 
