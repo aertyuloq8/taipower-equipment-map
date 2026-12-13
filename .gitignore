@@ -22,6 +22,7 @@ web/index.html.bak-v2migration
 web/V2/
 
 # 開發側檔
+.codegraph/
 *.vision.md
 arrow_zone.png
 full.png
@@ -30,7 +31,7 @@ full.png
 
 node_modules/
 
-設備大表*.csv
+*設備大表*.csv
 gas-patch.js
 
 *.bak
