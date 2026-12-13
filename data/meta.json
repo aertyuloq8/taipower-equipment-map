@@ -1,9 +1,9 @@
 {
-  "source": "設備大表_Excel檢視用_20261011.csv",
-  "sourceModified": "2026-10-11T09:45:56",
-  "sourceSize": 9609406,
-  "totalRows": 238617,
-  "converted": 238617,
+  "source": "完整設備大表_20261212.csv",
+  "sourceModified": "2026-12-12T21:28:02",
+  "sourceSize": 9381691,
+  "totalRows": 238853,
+  "converted": 238853,
   "skipped": 0,
   "bounds": [
     [
@@ -18,83 +18,83 @@
   "areas": [
     {
       "name": "安南區",
-      "count": 26174
+      "count": 26182
     },
     {
       "name": "永康區",
-      "count": 16489
+      "count": 16505
     },
     {
       "name": "七股區",
-      "count": 14149
+      "count": 14181
     },
     {
       "name": "南化區",
-      "count": 13460
+      "count": 13443
     },
     {
       "name": "仁德區",
-      "count": 13423
+      "count": 13438
     },
     {
       "name": "楠西區",
-      "count": 13327
+      "count": 13322
     },
     {
       "name": "歸仁區",
-      "count": 13174
+      "count": 13170
     },
     {
       "name": "佳里區",
-      "count": 11641
+      "count": 11655
     },
     {
       "name": "新化區",
-      "count": 11585
+      "count": 11588
     },
     {
       "name": "善化區",
-      "count": 11318
+      "count": 11340
     },
     {
       "name": "玉井區",
-      "count": 10792
+      "count": 10791
     },
     {
       "name": "關廟區",
-      "count": 9971
+      "count": 9984
     },
     {
       "name": "新市區",
-      "count": 9361
+      "count": 9373
     },
     {
       "name": "將軍區",
-      "count": 7697
+      "count": 7736
     },
     {
       "name": "西港區",
-      "count": 7639
+      "count": 7643
     },
     {
       "name": "安定區",
-      "count": 7544
+      "count": 7570
     },
     {
       "name": "左鎮區",
-      "count": 7374
+      "count": 7388
     },
     {
       "name": "龍崎區",
-      "count": 7145
+      "count": 7153
     },
     {
       "name": "南區",
-      "count": 6889
+      "count": 6906
     },
     {
       "name": "東區",
-      "count": 4762
+      "count": 4771
     },
     {
       "name": "北區",
@@ -102,15 +102,15 @@
     },
     {
       "name": "山上區",
-      "count": 3699
+      "count": 3712
     },
     {
       "name": "中西區",
-      "count": 3240
+      "count": 3243
     },
     {
       "name": "安平區",
-      "count": 1964
+      "count": 1973
     },
     {
       "name": "東山區",
@@ -134,7 +134,7 @@
     },
     {
       "name": "學甲區",
-      "count": 45
+      "count": 43
     },
     {
       "name": "杉林區",
@@ -142,7 +142,7 @@
     },
     {
       "name": "大內區",
-      "count": 21
+      "count": 9
     },
     {
       "name": "田寮區",
@@ -177,6 +177,6 @@
       "count": 1
     }
   ],
-  "pointsHash": "e03a67cb6f77aba5bd6524345999b2da24e97c2bb1ce00586f8e5952bc131c61",
+  "pointsHash": "2c63c30b4d5b464484f326bf1e91cb6cd4234ee118d446c3ebbc5bdd42905cfa",
   "addrUpdated": "2026-08-15T09:58:32"
-} 
+}
