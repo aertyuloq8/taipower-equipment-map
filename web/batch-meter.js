@@ -2162,6 +2162,38 @@
   // 視窗外的數百上千個節點自動脫離 DOM，大幅消除縮放拖曳卡頓並維持 60 FPS
   // ============================================================
   let _lastCullingStats = "";
+
+  // 密集點位自動隱藏地址標籤：視窗內超過門檻且尚未放大到街道等級時，只保留數字圖標
+  // （小批次維持原本常駐標籤；放大到 BATCH_LABEL_ALWAYS_ZOOM 以上一律顯示）
+  const BATCH_LABEL_DENSE_LIMIT = 150;
+  const BATCH_LABEL_ALWAYS_ZOOM = 17;
+  let _batchDenseLabelsHidden = false;
+  let _batchDenseHintShown = false;
+
+  function batchLabelsAllowedNow() {
+    return state.showLabels !== false && !_batchDenseLabelsHidden;
+  }
+
+  // 依目前密度狀態同步單一 Marker 的地址標籤開關（Leaflet 常駐 Tooltip 加入圖層時會自動開啟）
+  function syncBatchMarkerTooltip(marker) {
+    if (!marker || !marker.getTooltip()) return;
+    if (batchLabelsAllowedNow() || (marker.isPopupOpen && marker.isPopupOpen())) {
+      if (!marker.isTooltipOpen()) marker.openTooltip();
+    } else if (marker.isTooltipOpen()) {
+      marker.closeTooltip();
+    }
+  }
+
+  // 只在已跑狀態真的改變時才寫入 DOM class，避免每次裁切都觸發大量樣式重算
+  function applyBatchMarkerDoneClass(marker, isAllDone, force = false) {
+    if (!force && marker._batchDoneApplied === isAllDone) return;
+    const pin = marker.getElement()?.querySelector(".batch-marker-pin");
+    if (pin) pin.classList.toggle("is-all-done", isAllDone);
+    const tooltipEl = marker.getTooltip()?.getElement();
+    if (tooltipEl) tooltipEl.classList.toggle("is-all-done", isAllDone);
+    if (pin) marker._batchDoneApplied = isAllDone;
+  }
+
   function updateBatchViewportCulling() {
     const map = getMap();
     if (!map || !state.layerGroup) return;
@@ -2184,7 +2216,8 @@
     }
 
     // 視野邊界加 25% 緩衝區（平移拖曳時邊緣無感加載，不產生突然跳出的突兀感）
-    const bounds = map.getBounds().pad(0.25);
+    const viewBounds = map.getBounds();
+    const bounds = viewBounds.pad(0.25);
 
     // 收集所有唯一 Marker
     const uniqueMarkers = new Set();
@@ -2192,56 +2225,63 @@
       if (r.marker) uniqueMarkers.add(r.marker);
     });
 
-    let inViewCount = 0;
-    let culledCount = 0;
-
+    // 第 1 輪：純計算（不碰 DOM）— 判定哪些點位應顯示，並統計實際視窗內密度
+    const showList = [];
+    const hideList = [];
+    let strictInViewCount = 0;
     uniqueMarkers.forEach(marker => {
-      const group = marker._batchClusterGroup;
-      const isClusterAllDone = group ? group.every(item => item.r.inspected) : false;
-
       // 1 & 2. 條件篩選與已跑隱藏檢查（正在開啟彈窗或編輯續拍時暫不移除）
       if (shouldHideMarkerGroup(marker)) {
-        if (state.layerGroup.hasLayer(marker)) {
-          state.layerGroup.removeLayer(marker);
-        }
+        hideList.push(marker);
         return;
       }
-
       // 3. 視野裁切判定 (Viewport Culling)
       const latLng = marker.getLatLng();
-      const inView = bounds.contains(latLng);
-
-      if (inView) {
-        inViewCount++;
-        if (!state.layerGroup.hasLayer(marker)) {
-          state.layerGroup.addLayer(marker);
-          if (state.showLabels && marker.getTooltip()) {
-            marker.openTooltip();
-          }
-        } else {
-          if (state.showLabels && marker.getTooltip() && !marker.isTooltipOpen()) {
-            marker.openTooltip();
-          }
-        }
-        // 更新巡檢已跑外觀樣式 (Pin 與 Tooltip 同步呈現半透明已跑樣式)
-        const pin = marker.getElement()?.querySelector(".batch-marker-pin");
-        if (pin) pin.classList.toggle("is-all-done", isClusterAllDone);
-        const tooltipEl = marker.getTooltip()?.getElement();
-        if (tooltipEl) tooltipEl.classList.toggle("is-all-done", isClusterAllDone);
+      if (bounds.contains(latLng)) {
+        showList.push(marker);
+        if (viewBounds.contains(latLng)) strictInViewCount++;
       } else {
-        culledCount++;
-        if (state.layerGroup.hasLayer(marker)) {
-          state.layerGroup.removeLayer(marker);
-        }
+        hideList.push(marker);
       }
     });
 
+    // 密集判定：視窗內超過門檻且未放大到街道等級 → 只留數字圖標，暫時收起地址標籤
+    const wasDenseHidden = _batchDenseLabelsHidden;
+    _batchDenseLabelsHidden = strictInViewCount > BATCH_LABEL_DENSE_LIMIT && map.getZoom() < BATCH_LABEL_ALWAYS_ZOOM;
+    if (_batchDenseLabelsHidden && !wasDenseHidden && !_batchDenseHintShown) {
+      _batchDenseHintShown = true;
+      showToast(`視窗內點位較密集（${strictInViewCount} 點），已暫時收起地址標籤以保持流暢；放大後會自動顯示`);
+    }
+
+    // 第 2 輪：集中寫入 DOM
+    hideList.forEach(marker => {
+      if (state.layerGroup.hasLayer(marker)) {
+        state.layerGroup.removeLayer(marker);
+      }
+    });
+    showList.forEach(marker => {
+      const group = marker._batchClusterGroup;
+      const isClusterAllDone = group ? group.every(item => item.r.inspected) : false;
+      let justAdded = false;
+      if (!state.layerGroup.hasLayer(marker)) {
+        state.layerGroup.addLayer(marker);
+        justAdded = true;
+      }
+      syncBatchMarkerTooltip(marker);
+      // 更新巡檢已跑外觀樣式 (Pin 與 Tooltip 同步呈現半透明已跑樣式；僅狀態變化或新掛載時寫入)
+      applyBatchMarkerDoneClass(marker, isClusterAllDone, justAdded);
+    });
+
+    const inViewCount = showList.length;
+    const culledCount = hideList.length;
+
     // 提示與統計 (可於 Console 與按鈕 Hover Title 即時查看效果)
-    const statsKey = `${inViewCount}_${culledCount}`;
+    const statsKey = `${inViewCount}_${culledCount}_${_batchDenseLabelsHidden ? 1 : 0}`;
     if (statsKey !== _lastCullingStats) {
       _lastCullingStats = statsKey;
       if (controls.toggleLabelsBtn) {
-        controls.toggleLabelsBtn.title = `批次地址標籤：視野裁切運作中（視窗內 ${inViewCount} 點 / 視窗外裁切 ${culledCount} 點）`;
+        controls.toggleLabelsBtn.title = `批次地址標籤：視野裁切運作中（視窗內 ${inViewCount} 點 / 視窗外裁切 ${culledCount} 點）`
+          + (_batchDenseLabelsHidden ? `；點位密集，地址標籤暫時收起（放大後自動顯示）` : "");
       }
     }
   }
@@ -2251,24 +2291,17 @@
     if (!map || map._batchViewportCullingAttached) return;
     map._batchViewportCullingAttached = true;
 
-    let throttleTimer = null;
-    const onMoveThrottled = () => {
-      if (throttleTimer) return;
-      throttleTimer = setTimeout(() => {
-        throttleTimer = null;
-        updateBatchViewportCulling();
-      }, 120);
-    };
-
+    // 拖曳過程中不重算（避免上千點反覆排版造成卡頓），僅在停下時以 rAF 合併為一次計算
+    // （25% 平移緩衝區仍確保拖曳時邊緣點位已預先掛載）
+    let cullingRaf = 0;
     const onMoveEnd = () => {
-      if (throttleTimer) {
-        clearTimeout(throttleTimer);
-        throttleTimer = null;
-      }
-      updateBatchViewportCulling();
+      if (cullingRaf) return;
+      cullingRaf = requestAnimationFrame(() => {
+        cullingRaf = 0;
+        updateBatchViewportCulling();
+      });
     };
 
-    map.on("move", onMoveThrottled);
     map.on("moveend", onMoveEnd);
     map.on("zoomend", onMoveEnd);
     map.on("popupopen", (e) => {
@@ -3402,9 +3435,7 @@
           r._tempInspectPeek = true;
           if (r.marker && !state.layerGroup.hasLayer(r.marker)) {
             state.layerGroup.addLayer(r.marker);
-            if (state.showLabels && r.marker.getTooltip()) {
-              r.marker.openTooltip();
-            }
+            syncBatchMarkerTooltip(r.marker);
           }
           const flySeq = ++_pendingFlyPopupSeq;
           map.flyTo([r.lat, r.lng], Math.max(map.getZoom(), 17), { duration: 0.8 });
@@ -3413,9 +3444,7 @@
               if (flySeq !== _pendingFlyPopupSeq) return;
               if (!state.layerGroup.hasLayer(r.marker)) {
                 state.layerGroup.addLayer(r.marker);
-                if (state.showLabels && r.marker.getTooltip()) {
-                  r.marker.openTooltip();
-                }
+                syncBatchMarkerTooltip(r.marker);
               }
               r.marker.openPopup();
               // 若為同變壓器多電表，自動將彈窗內對應電表捲入視野並短暫高亮
@@ -8592,15 +8621,10 @@
     if (inView) {
       if (!state.layerGroup.hasLayer(record.marker)) {
         state.layerGroup.addLayer(record.marker);
-        if (state.showLabels && record.marker.getTooltip()) {
-          record.marker.openTooltip();
-        }
+        syncBatchMarkerTooltip(record.marker);
       }
     }
-    const pin = record.marker.getElement()?.querySelector(".batch-marker-pin");
-    if (pin) pin.classList.toggle("is-all-done", isClusterAllDone);
-    const tooltipEl = record.marker.getTooltip()?.getElement();
-    if (tooltipEl) tooltipEl.classList.toggle("is-all-done", isClusterAllDone);
+    applyBatchMarkerDoneClass(record.marker, isClusterAllDone, true);
   }
 
   // 標記已跑切換 (O(1) 局部即時更新)
