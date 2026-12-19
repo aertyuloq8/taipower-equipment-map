@@ -2849,6 +2849,35 @@
   color: #475569;
   padding: 6px 8px;
 }
+/* 地圖右下角「批次標籤模式」浮動鈕：沿用定位鈕各斷點位置，僅整體上移一格 */
+.map-locate-button.batch-label-mode-fab {
+  transform: translateY(-58px);
+  flex-direction: column;
+  gap: 2px;
+  font-size: 17px;
+}
+.map-locate-button.batch-label-mode-fab[hidden] {
+  display: none !important;
+}
+.batch-label-mode-fab-icon {
+  line-height: 1;
+}
+.batch-label-mode-fab-text {
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+}
+.map-locate-button.batch-label-mode-fab.is-mode-pins {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+.map-locate-button.batch-label-mode-fab.is-mode-hidden {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #64748b;
+}
 .v2-batch-adv-local-row {
   margin-top: 8px;
   margin-bottom: 0;

@@ -1460,11 +1460,23 @@
     } catch {}
     return window.innerWidth <= 768 ? "compact" : "full";
   }
+  const BATCH_LABEL_MODES = ["auto", "pins", "hidden"];
+  const BATCH_LABEL_MODE_KEY = "tp_batch_label_mode_v1";
+  function readSavedBatchLabelMode() {
+    try {
+      const v = localStorage.getItem(BATCH_LABEL_MODE_KEY);
+      return BATCH_LABEL_MODES.includes(v) ? v : "auto";
+    } catch (e) {
+      return "auto";
+    }
+  }
+  const _initialBatchLabelMode = readSavedBatchLabelMode();
   const state = {
     records: [],
     layerGroup: null,
     isProcessing: false,
-    showLabels: true,       // 是否顯示批次地址標籤與定位標記
+    labelMode: _initialBatchLabelMode, // 批次標籤模式: "auto"(自動) | "pins"(只圖標) | "hidden"(全隱藏)
+    showLabels: _initialBatchLabelMode !== "hidden", // 是否顯示批次定位標記（全隱藏模式為 false）
     bgLabelsHidden: true,   // 是否已隱藏底圖設備標籤
     activeFilters: {},      // 當前多條件篩選狀態: { [colKey]: Set([selectedValues]) }
     hideInspected: true,    // 是否隱藏已跑/已巡檢點位 (符合現場巡檢跑過隱藏之直覺體驗)
@@ -2171,7 +2183,7 @@
   let _batchDenseHintShown = false;
 
   function batchLabelsAllowedNow() {
-    return state.showLabels !== false && !_batchDenseLabelsHidden;
+    return state.showLabels !== false && state.labelMode !== "pins" && !_batchDenseLabelsHidden;
   }
 
   // 依目前密度狀態同步單一 Marker 的地址標籤開關（Leaflet 常駐 Tooltip 加入圖層時會自動開啟）
@@ -2195,6 +2207,7 @@
   }
 
   function updateBatchViewportCulling() {
+    updateBatchLabelFabVisibility();
     const map = getMap();
     if (!map || !state.layerGroup) return;
 
@@ -2248,7 +2261,7 @@
     // 密集判定：視窗內超過門檻且未放大到街道等級 → 只留數字圖標，暫時收起地址標籤
     const wasDenseHidden = _batchDenseLabelsHidden;
     _batchDenseLabelsHidden = strictInViewCount > BATCH_LABEL_DENSE_LIMIT && map.getZoom() < BATCH_LABEL_ALWAYS_ZOOM;
-    if (_batchDenseLabelsHidden && !wasDenseHidden && !_batchDenseHintShown) {
+    if (_batchDenseLabelsHidden && !wasDenseHidden && !_batchDenseHintShown && state.labelMode === "auto") {
       _batchDenseHintShown = true;
       showToast(`視窗內點位較密集（${strictInViewCount} 點），已暫時收起地址標籤以保持流暢；放大後會自動顯示`);
     }
@@ -2280,8 +2293,8 @@
     if (statsKey !== _lastCullingStats) {
       _lastCullingStats = statsKey;
       if (controls.toggleLabelsBtn) {
-        controls.toggleLabelsBtn.title = `批次地址標籤：視野裁切運作中（視窗內 ${inViewCount} 點 / 視窗外裁切 ${culledCount} 點）`
-          + (_batchDenseLabelsHidden ? `；點位密集，地址標籤暫時收起（放大後自動顯示）` : "");
+        controls.toggleLabelsBtn.title = `${getBatchLabelModeTitle()}｜視窗內 ${inViewCount} 點 / 視窗外裁切 ${culledCount} 點`
+          + (_batchDenseLabelsHidden && state.labelMode === "auto" ? `；點位密集，地址標籤暫時收起（放大後自動顯示）` : "");
       }
     }
   }
@@ -2345,18 +2358,61 @@
     return L.latLngBounds(validCoords);
   }
 
-  // --- 批次地址標籤與數字標記切換（連動隱藏/顯示）---
-  function toggleBatchLabels(force) {
-    state.showLabels = typeof force === "boolean" ? force : !state.showLabels;
+  // --- 批次標籤三段模式：🏷️ 自動 → 🔢 只圖標 → 🙈 全隱藏（記住使用者選擇）---
+  const BATCH_LABEL_MODE_META = {
+    auto:   { icon: "🏷️", short: "自動",   btn: "🏷️ 標籤自動", title: "標籤：自動（點位少時顯示地址，密集時自動收起）", toast: "🏷️ 標籤：自動（點位密集時自動收起地址，放大後顯示）" },
+    pins:   { icon: "🔢", short: "只圖標", btn: "🔢 只圖標",   title: "標籤：只顯示序號圖標（地址標籤一律隱藏）",   toast: "🔢 只顯示序號圖標（地址標籤已隱藏）" },
+    hidden: { icon: "🙈", short: "全隱藏", btn: "🙈 全隱藏",   title: "標籤：批次圖標與地址標籤全部隱藏",           toast: "🙈 已隱藏批次圖標與地址標籤" }
+  };
+  let _lastVisibleBatchLabelMode = _initialBatchLabelMode === "hidden" ? "auto" : _initialBatchLabelMode;
+
+  function getBatchLabelModeTitle() {
+    const meta = BATCH_LABEL_MODE_META[state.labelMode] || BATCH_LABEL_MODE_META.auto;
+    return `${meta.title}（點擊切換）`;
+  }
+
+  function updateBatchLabelFabVisibility() {
+    const fab = document.getElementById("batchLabelModeFab");
+    if (!fab) return;
+    const shouldShow = Boolean(state.records && state.records.length);
+    if (fab.hidden === shouldShow) fab.hidden = !shouldShow;
+  }
+
+  function updateBatchLabelModeUI() {
+    const mode = state.labelMode;
+    const meta = BATCH_LABEL_MODE_META[mode] || BATCH_LABEL_MODE_META.auto;
     if (controls.toggleLabelsBtn) {
-      controls.toggleLabelsBtn.textContent = state.showLabels ? "🏷️ 地址標籤" : "🙈 地址標籤";
-      controls.toggleLabelsBtn.title = state.showLabels ? "批次地址標籤與標記：顯示中（點擊隱藏）" : "批次地址標籤與標記：已隱藏（點擊顯示）";
-      controls.toggleLabelsBtn.classList.toggle("is-active", state.showLabels);
-      controls.toggleLabelsBtn.classList.toggle("is-hidden-state", !state.showLabels);
+      controls.toggleLabelsBtn.textContent = meta.btn;
+      controls.toggleLabelsBtn.title = getBatchLabelModeTitle();
+      controls.toggleLabelsBtn.dataset.labelMode = mode;
+      controls.toggleLabelsBtn.classList.toggle("is-active", mode !== "hidden");
+      controls.toggleLabelsBtn.classList.toggle("is-hidden-state", mode === "hidden");
     }
+    const fab = document.getElementById("batchLabelModeFab");
+    if (fab) {
+      const iconEl = fab.querySelector(".batch-label-mode-fab-icon");
+      const textEl = fab.querySelector(".batch-label-mode-fab-text");
+      if (iconEl) iconEl.textContent = meta.icon;
+      if (textEl) textEl.textContent = meta.short;
+      fab.title = getBatchLabelModeTitle();
+      fab.dataset.labelMode = mode;
+      BATCH_LABEL_MODES.forEach(m => fab.classList.toggle(`is-mode-${m}`, m === mode));
+    }
+    updateBatchLabelFabVisibility();
+  }
+
+  function setBatchLabelMode(mode, { silent = false } = {}) {
+    if (!BATCH_LABEL_MODES.includes(mode)) mode = "auto";
+    state.labelMode = mode;
+    state.showLabels = mode !== "hidden";
+    if (mode !== "hidden") _lastVisibleBatchLabelMode = mode;
+    try { localStorage.setItem(BATCH_LABEL_MODE_KEY, mode); } catch (e) {}
+    _lastCullingStats = "";
+    updateBatchLabelModeUI();
+    if (!silent) showToast(BATCH_LABEL_MODE_META[mode].toast);
+
     const map = getMap();
     if (!map || !state.layerGroup) return;
-
     if (!state.showLabels) {
       if (map.hasLayer(state.layerGroup)) {
         map.removeLayer(state.layerGroup);
@@ -2364,6 +2420,49 @@
     } else {
       updateBatchViewportCulling();
     }
+  }
+
+  function cycleBatchLabelMode() {
+    const idx = BATCH_LABEL_MODES.indexOf(state.labelMode);
+    setBatchLabelMode(BATCH_LABEL_MODES[(idx + 1) % BATCH_LABEL_MODES.length]);
+  }
+
+  // --- 相容轉發：toggleBatchLabels(true) 還原為上次可見模式、(false) 全隱藏、無參數則循環切換 ---
+  function toggleBatchLabels(force) {
+    if (typeof force === "boolean") {
+      setBatchLabelMode(force ? _lastVisibleBatchLabelMode : "hidden", { silent: true });
+    } else {
+      cycleBatchLabelMode();
+    }
+  }
+
+  // --- 地圖標籤地址精簡：省略郵遞區號與「台南市」，本批共同行政區一併省略（彈窗與清單仍顯示完整地址）---
+  const BATCH_ADDR_PREFIX_RE = /^\s*(?:\d{3,6}\s*)?(?:台南市|臺南市)\s*([^\s\d市區]{1,3}區)?\s*/;
+
+  function getBatchDominantDistrict(records) {
+    const counts = new Map();
+    let total = 0;
+    (records || []).forEach(r => {
+      const m = String(r?.addr || "").match(BATCH_ADDR_PREFIX_RE);
+      if (!m) return;
+      total++;
+      if (m[1]) counts.set(m[1], (counts.get(m[1]) || 0) + 1);
+    });
+    let best = "";
+    let bestCount = 0;
+    counts.forEach((c, d) => { if (c > bestCount) { best = d; bestCount = c; } });
+    return total && bestCount / total >= 0.5 ? best : "";
+  }
+
+  function shortenBatchLabelAddr(addr, dominantDistrict) {
+    const raw = String(addr || "").trim();
+    if (!raw) return "";
+    const m = raw.match(BATCH_ADDR_PREFIX_RE);
+    if (!m) return raw;
+    const rest = raw.slice(m[0].length).trim();
+    if (!rest) return raw;
+    const district = m[1] || "";
+    return district && district !== dominantDistrict ? `${district}${rest}` : rest;
   }
 
   // ============================================================
@@ -3152,6 +3251,7 @@
     }
 
     // 依座標聚類分組（同變壓器/同掛表桿位判斷）
+    const dominantDistrict = getBatchDominantDistrict(state.records);
     const coordMap = new Map();
     state.records.forEach((r, idx) => {
       if (!r.seqNo) r.seqNo = idx + 1;
@@ -3212,7 +3312,7 @@
         labelHtml = `
           <div class="batch-map-label ${badgeClass}">
             <span class="batch-label-index">#${primaryRec.seqNo}</span>${photoBadgeHtml}
-            <span class="batch-label-text">${escapeHtml(primaryRec.addr || primaryRec.code || formattedCustNo)}</span>
+            <span class="batch-label-text">${escapeHtml(shortenBatchLabelAddr(primaryRec.addr, dominantDistrict) || primaryRec.code || formattedCustNo)}</span>
             ${primaryRec.pole ? `<span class="batch-label-pole">(${escapeHtml(primaryRec.pole)})</span>` : ""}
           </div>
         `;
@@ -3220,7 +3320,8 @@
         const indicesStr = group.map(g => `#${g.r.seqNo}`).join(",");
         const firstAddr = group[0].r.addr || group[0].r.code;
         const allSameAddr = group.every(g => (g.r.addr || g.r.code) === firstAddr);
-        const displayAddrText = allSameAddr ? `${firstAddr}` : `${firstAddr} 等 ${group.length} 戶`;
+        const firstAddrShort = group[0].r.addr ? shortenBatchLabelAddr(group[0].r.addr, dominantDistrict) : firstAddr;
+        const displayAddrText = allSameAddr ? `${firstAddrShort}` : `${firstAddrShort} 等 ${group.length} 戶`;
         const poleName = group.find(g => g.r.pole)?.r.pole || primaryRec.code || "";
         const tagText = hasDoorplate ? `🏠 同門牌 (${group.length}表)` : `⚡ 共用變壓器 (${group.length}表)`;
 
@@ -3238,7 +3339,7 @@
       }
 
       marker.bindTooltip(labelHtml, {
-        permanent: state.showLabels !== false,
+        permanent: true, // 常駐標籤；實際開關由 syncBatchMarkerTooltip() 依標籤模式與密度控制
         direction: "top",
         offset: [0, -14],
         className: "batch-meter-map-tooltip"
@@ -8193,6 +8294,7 @@
     }
     renderBatchList();
     updateSummaryBadges(0, 0, 0);
+    updateBatchLabelFabVisibility();
     showToast("🗑️ 已清空批次電表標記、清單與現場相片");
   }
 
@@ -8309,7 +8411,13 @@
 
     // 標籤控制
     controls.toggleBgLabelsBtn?.addEventListener("click", toggleBackgroundPoleLabels);
-    controls.toggleLabelsBtn?.addEventListener("click", () => toggleBatchLabels());
+    controls.toggleLabelsBtn?.addEventListener("click", () => cycleBatchLabelMode());
+    document.getElementById("batchLabelModeFab")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      cycleBatchLabelMode();
+    });
+    updateBatchLabelModeUI();
 
     // 本機檔案備份與還原 (公司內網 / 手機互傳)
     controls.downloadJsonBtn?.addEventListener("click", () => downloadBatchJson());
