@@ -1040,33 +1040,192 @@
     });
   }
 
+  function hasNonEmptyDoorplateResults(data) {
+    return Boolean(data && (data.ok || Array.isArray(data.results)) && Array.isArray(data.results) && data.results.length > 0);
+  }
+
+  function isValidDoorplateResponse(data) {
+    return Boolean(data && (data.ok || Array.isArray(data.results)));
+  }
+
   async function gasJsonpDoorplate(addr) {
-    let data = await gasJsonpDoorplateSingle(addr, 12000);
-    if (data && (data.ok || Array.isArray(data.results)) && Array.isArray(data.results) && data.results.length > 0) {
-      return data;
+    const d1 = await gasJsonpDoorplateSingle(addr, 12000);
+    if (hasNonEmptyDoorplateResults(d1)) {
+      return { data: d1, hadTransportError: false };
     }
-    // 實證發現：國土測繪伺服器在節點抖動時，偶爾會隨機回傳 results: [] (count: 0)
-    // 必須退避 800ms 進行第 1 次自動重試，避開節點抖動
-    await new Promise(r => setTimeout(r, 800));
-    data = await gasJsonpDoorplateSingle(addr, 10000);
-    if (data && (data.ok || Array.isArray(data.results)) && Array.isArray(data.results) && data.results.length > 0) {
-      return data;
-    }
-    // 若依然無結果，且包含「台」或「臺」，交換異體字進行第 2 次容錯重試（NLSC 內部索引存在台臺差異）
-    if (addr.includes("台") || addr.includes("臺")) {
-      const altAddr = addr.includes("台") ? addr.replace(/台/g, "臺") : addr.replace(/臺/g, "台");
-      await new Promise(r => setTimeout(r, 500));
-      const altData = await gasJsonpDoorplateSingle(altAddr, 8000);
-      if (altData && (altData.ok || Array.isArray(altData.results)) && Array.isArray(altData.results) && altData.results.length > 0) {
-        return altData;
+    if (isValidDoorplateResponse(d1)) {
+      // 國土測繪節點偶發空結果，合併台/臺異體字交換僅進行 1 次短退避重試
+      await new Promise(r => setTimeout(r, 300));
+      const retryAddr = addr.includes("台")
+        ? addr.replace(/台/g, "臺")
+        : (addr.includes("臺") ? addr.replace(/臺/g, "台") : addr);
+      const d2 = await gasJsonpDoorplateSingle(retryAddr, 8000);
+      if (hasNonEmptyDoorplateResults(d2)) {
+        return { data: d2, hadTransportError: false };
       }
+      return { data: d2 || d1, hadTransportError: !isValidDoorplateResponse(d2) };
     }
-    return data;
+    // 連線逾時或網路異常時進行 1 次傳輸重試
+    await new Promise(r => setTimeout(r, 700));
+    const d2 = await gasJsonpDoorplateSingle(addr, 10000);
+    if (hasNonEmptyDoorplateResults(d2)) {
+      return { data: d2, hadTransportError: false };
+    }
+    return { data: d2, hadTransportError: !isValidDoorplateResponse(d2) };
   }
 
   // 建立門牌與桿號查詢快取，避免重複地址反覆呼叫網路
   const doorplateCache = new Map();
+  const doorplateInFlight = new Map();
   const poleSearchCache = new Map();
+
+  function trimDoorplateResults(results) {
+    if (!Array.isArray(results)) return [];
+    const out = [];
+    for (let i = 0; i < results.length && out.length < 12; i++) {
+      const it = results[i];
+      const x = it && it.x !== null && it.x !== "" ? Number(it.x) : NaN;
+      const y = it && it.y !== null && it.y !== "" ? Number(it.y) : NaN;
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        out.push({ x, y, address: String((it && it.address) || "") });
+      }
+    }
+    return out;
+  }
+
+  // 持久層門牌快取（獨立 IndexedDB，僅快取有效結果、絕不寫入查無/錯誤）
+  const DoorplateGeoCache = (() => {
+    const DB_NAME = "taipower_doorplate_cache_v1";
+    const DB_VERSION = 1;
+    const STORE = "doorplates";
+    const TTL_MS = 90 * 24 * 60 * 60 * 1000;
+    const MAX_ENTRIES = 20000;
+    let dbPromise = null;
+
+    function open() {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise((resolve) => {
+        try {
+          if (typeof indexedDB === "undefined" || !indexedDB) return resolve(null);
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE)) {
+              const store = db.createObjectStore(STORE, { keyPath: "key" });
+              store.createIndex("updatedAt", "updatedAt", { unique: false });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+          req.onblocked = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+      return dbPromise;
+    }
+
+    async function get(key) {
+      if (!key) return null;
+      const db = await open();
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, "readonly");
+          const req = tx.objectStore(STORE).get(key);
+          req.onsuccess = () => {
+            const rec = req.result;
+            if (!rec || !Array.isArray(rec.results) || rec.results.length === 0) return resolve(null);
+            if (!Number.isFinite(rec.updatedAt) || (Date.now() - rec.updatedAt) >= TTL_MS) return resolve(null);
+            const trimmed = trimDoorplateResults(rec.results);
+            resolve(trimmed.length > 0 ? trimmed : null);
+          };
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+
+    async function set(key, results) {
+      if (!key) return false;
+      const trimmed = trimDoorplateResults(results);
+      if (trimmed.length === 0) return false;
+      const db = await open();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, "readwrite");
+          tx.objectStore(STORE).put({ key, results: trimmed, updatedAt: Date.now() });
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+          tx.onabort = () => resolve(false);
+        } catch {
+          resolve(false);
+        }
+      });
+    }
+
+    async function count() {
+      const db = await open();
+      if (!db) return 0;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, "readonly");
+          const req = tx.objectStore(STORE).count();
+          req.onsuccess = () => resolve(Number(req.result) || 0);
+          req.onerror = () => resolve(0);
+        } catch {
+          resolve(0);
+        }
+      });
+    }
+
+    async function clear() {
+      const db = await open();
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE, "readwrite");
+          tx.objectStore(STORE).clear();
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch {
+          resolve(false);
+        }
+      });
+    }
+
+    async function pruneIfNeeded() {
+      const db = await open();
+      if (!db) return 0;
+      const total = await count();
+      const excess = total - MAX_ENTRIES;
+      if (excess <= 0) return 0;
+      return new Promise((resolve) => {
+        try {
+          let deleted = 0;
+          const tx = db.transaction(STORE, "readwrite");
+          const idx = tx.objectStore(STORE).index("updatedAt");
+          const req = idx.openCursor();
+          req.onsuccess = () => {
+            const cursor = req.result;
+            if (cursor && deleted < excess) {
+              cursor.delete();
+              deleted++;
+              cursor.continue();
+            }
+          };
+          tx.oncomplete = () => resolve(deleted);
+          tx.onerror = () => resolve(deleted);
+        } catch {
+          resolve(0);
+        }
+      });
+    }
+
+    return { open, get, set, count, clear, pruneIfNeeded };
+  })();
 
   const digitToChinese = {
     "1": "一", "2": "二", "3": "三", "4": "四", "5": "五",
@@ -1109,6 +1268,39 @@
 
     return str;
   }
+
+  function normalizeDoorplateQueryKey(addr) {
+    let s = cleanAddrStr(addr);
+    if (!s) return "";
+    // 1. 去除開頭 3~6 碼郵遞區號（例如 712台南市... -> 台南市...）
+    s = s.replace(/^\d{3,6}(?=[\u4e00-\u9fff])/, "");
+    // 2. 含「號」標準門牌：保留到「號」及緊接其後的子門牌（如 47號之1 / 47-1號 / 47之1號），
+    //    排除樓層/室別/公用附記（如 60號一樓 / 60號3F / 60號B1 / 60號之12樓 / 60號公用）
+    const mNo = s.match(/^(.*?\d+(?:[-－之]\d+)?號)(?:([-－之]\d+)(?![\d樓層Ff室]))?/);
+    if (mNo) {
+      const base = mNo[1];
+      const subAfterNo = mNo[2] || "";
+      s = /\d+[-－之]\d+號$/.test(base) ? base : (base + subAfterNo);
+    } else {
+      s = s.replace(/(?:地下[一二三四五六七八九十\d]*[樓層]?|[Bb]\d+|[一二三四五六七八九十\d]+(?:[-－至到、][一二三四五六七八九十\d]+)?[樓層Ff]|頂樓|夾層|騎樓|公用|公設|電梯|梯間).*$/g, "");
+    }
+    return s.trim();
+  }
+
+  function toDoorplateCacheKey(queryAddr) {
+    let k = String(queryAddr || "");
+    k = k.replace(/(\d+)號[-－之](\d+)$/, "$1-$2號");
+    k = k.replace(/(\d+)[-－之](\d+)號$/, "$1-$2號");
+    return k;
+  }
+
+  window.__BatchDoorplateCache = {
+    clear: () => DoorplateGeoCache.clear(),
+    clearMemory: () => { doorplateCache.clear(); doorplateInFlight.clear(); },
+    count: () => DoorplateGeoCache.count(),
+    normalizeDoorplateQueryKey,
+    toDoorplateCacheKey
+  };
 
   function extractCountyDistrict(addr) {
     const norm = cleanAddrStr(addr);
@@ -1291,34 +1483,96 @@
     return null;
   }
 
-  async function geocodeDoorplate(addr, expectedPt) {
-    const cleanAddr = cleanAddrStr(addr);
-    if (!cleanAddr) return null;
+  async function geocodeDoorplateWithMeta(addr, expectedPt, opts = {}) {
+    const queryAddr = normalizeDoorplateQueryKey(addr);
+    if (!queryAddr) {
+      return { geo: null, fromNetwork: false, fromCache: false, hadTransportError: false };
+    }
+    const cacheKey = toDoorplateCacheKey(queryAddr);
+    const runMissSet = opts && opts.runMissSet ? opts.runMissSet : null;
 
-    if (doorplateCache.has(cleanAddr)) {
-      const cached = doorplateCache.get(cleanAddr);
-      if (cached && expectedPt && getDistanceKm(cached.lat, cached.lng, expectedPt.lat, expectedPt.lng) > 0.3) {
-        return null;
-      }
-      return cached;
+    // 1. 記憶體快取命中（仍完整執行 300m 電桿距離檢核）
+    if (doorplateCache.has(cacheKey)) {
+      const cachedResults = doorplateCache.get(cacheKey);
+      const item = findBestDoorplateMatch(queryAddr, cachedResults, expectedPt);
+      return {
+        geo: item ? { lat: item.y, lng: item.x, fullAddr: item.address || queryAddr } : null,
+        fromNetwork: false,
+        fromCache: true,
+        hadTransportError: false
+      };
     }
 
-    // 優先管道：GAS JSONP 經由代理向內政部國土測繪圖資查詢（無 CORS 限制）
-    try {
-      const data = await gasJsonpDoorplate(cleanAddr);
-      if (data && (data.ok || Array.isArray(data.results)) && Array.isArray(data.results) && data.results.length > 0) {
-        const item = findBestDoorplateMatch(cleanAddr, data.results, expectedPt);
-        if (item && Number.isFinite(item.x) && Number.isFinite(item.y)) {
-          const res = { lat: item.y, lng: item.x, fullAddr: item.address || cleanAddr };
-          doorplateCache.set(cleanAddr, res);
-          return res;
+    // 2. 本次批次內已確認查無（絕不寫入持久快取，下次執行仍會重新查詢）
+    if (runMissSet && runMissSet.has(cacheKey)) {
+      return { geo: null, fromNetwork: false, fromCache: true, hadTransportError: false };
+    }
+
+    // 3. IndexedDB 持久快取命中
+    const idbResults = await DoorplateGeoCache.get(cacheKey);
+    if (Array.isArray(idbResults) && idbResults.length > 0) {
+      doorplateCache.set(cacheKey, idbResults);
+      const item = findBestDoorplateMatch(queryAddr, idbResults, expectedPt);
+      return {
+        geo: item ? { lat: item.y, lng: item.x, fullAddr: item.address || queryAddr } : null,
+        fromNetwork: false,
+        fromCache: true,
+        hadTransportError: false
+      };
+    }
+
+    // 4. 進行中請求合併（同棟多戶/多樓層併發時共用單一網路請求）
+    if (doorplateInFlight.has(cacheKey)) {
+      const shared = await doorplateInFlight.get(cacheKey);
+      const item = findBestDoorplateMatch(queryAddr, shared.results, expectedPt);
+      return {
+        geo: item ? { lat: item.y, lng: item.x, fullAddr: item.address || queryAddr } : null,
+        fromNetwork: false,
+        fromCache: true,
+        hadTransportError: shared.hadTransportError
+      };
+    }
+
+    // 5. 優先管道：GAS JSONP 經由代理向內政部國土測繪圖資查詢（無 CORS 限制）
+    const reqPromise = (async () => {
+      try {
+        if (opts && typeof opts.beforeNetwork === "function") {
+          await opts.beforeNetwork();
         }
+        const { data, hadTransportError } = await gasJsonpDoorplate(queryAddr);
+        const trimmed = (data && (data.ok || Array.isArray(data.results)))
+          ? trimDoorplateResults(data.results)
+          : [];
+        if (trimmed.length > 0) {
+          doorplateCache.set(cacheKey, trimmed);
+          DoorplateGeoCache.set(cacheKey, trimmed);
+        } else if (!hadTransportError && runMissSet) {
+          // 僅於「確定回應無結果」時加入本輪 miss 集合；絕不寫入持久快取
+          runMissSet.add(cacheKey);
+        }
+        return { results: trimmed, hadTransportError };
+      } catch (e) {
+        console.warn("門牌查詢失敗：", e.message);
+        return { results: [], hadTransportError: true };
+      } finally {
+        doorplateInFlight.delete(cacheKey);
       }
-    } catch (e) {
-      console.warn("門牌查詢失敗：", e.message);
-    }
-    // 嚴防負向快取：連線逾時或暫時性異常時絕不寫入 null，僅保留有效結果於快取中
-    return null;
+    })();
+    doorplateInFlight.set(cacheKey, reqPromise);
+
+    const live = await reqPromise;
+    const item = findBestDoorplateMatch(queryAddr, live.results, expectedPt);
+    return {
+      geo: item ? { lat: item.y, lng: item.x, fullAddr: item.address || queryAddr } : null,
+      fromNetwork: true,
+      fromCache: false,
+      hadTransportError: live.hadTransportError
+    };
+  }
+
+  async function geocodeDoorplate(addr, expectedPt) {
+    const res = await geocodeDoorplateWithMeta(addr, expectedPt);
+    return res.geo;
   }
 
   // 自動解析 Excel 複製出來的文字 (TSV/CSV/Tab 分隔)
@@ -2981,15 +3235,45 @@
     const tpcFunc = window.tpcCodeToLatLng;
     const strategy = document.querySelector('input[name="batchLocStrategy"]:checked')?.value || "smart";
 
-    // 多線程並行隊列（兼顧速度與官方防爬蟲限制，提速 3~4 倍）
-    const CONCURRENCY = 3;
+    // 自適應並行隊列（兼顧速度與官方防爬蟲限制，快取命中零休眠，連敗自動退避）
+    const CONCURRENCY = 5;
     let nextIndex = 0;
     let poleApiUnavailable = false;
+    const runMissSet = new Set();
+    let cacheHits = 0;
+    let consecutiveNetErrors = 0;
+    let backoffUntil = 0;
+
+    const beforeNetwork = async () => {
+      const waitMs = backoffUntil - Date.now();
+      if (waitMs > 0) await new Promise(res => setTimeout(res, waitMs));
+    };
+
+    const afterDoorplateCall = async (meta) => {
+      if (!meta) return;
+      if (meta.fromCache) {
+        cacheHits++;
+        return; // 快取 / 合併請求 / 本輪已確認查無：零休眠
+      }
+      if (meta.fromNetwork) {
+        if (meta.hadTransportError) {
+          consecutiveNetErrors++;
+          if (consecutiveNetErrors >= 3) {
+            backoffUntil = Math.max(backoffUntil, Date.now() + 2500);
+            await new Promise(res => setTimeout(res, 350));
+            return;
+          }
+        } else {
+          consecutiveNetErrors = 0;
+        }
+        await new Promise(res => setTimeout(res, 90));
+      }
+    };
 
     async function processNextRecord(workerId) {
       if (workerId > 0) {
         // 錯開並行線程初次發起時間，避免多線程同一毫秒同時發起請求
-        await new Promise(r => setTimeout(r, workerId * 250));
+        await new Promise(r => setTimeout(r, workerId * 100));
       }
       while (nextIndex < total) {
         const i = nextIndex++;
@@ -3031,7 +3315,8 @@
             }
           } else if (r.addr) {
             // 無圖號座標保底依門牌定位
-            const geo = await geocodeDoorplate(r.addr, null);
+            const meta = await geocodeDoorplateWithMeta(r.addr, null, { runMissSet, beforeNetwork });
+            const geo = meta.geo;
             if (geo && Number.isFinite(geo.lat) && Number.isFinite(geo.lng)) {
               r.lat = geo.lat;
               r.lng = geo.lng;
@@ -3039,6 +3324,7 @@
               r.locLabel = "🏠 電子門牌精準定位（用戶住家）";
               doorplateSuccess++;
             }
+            await afterDoorplateCall(meta);
           }
         } else {
           // 【策略 B：智慧雙軌（門牌精確才用，相距逾300m或地號自動轉電桿現場）】
@@ -3064,7 +3350,8 @@
               }
             }
 
-            const geo = await geocodeDoorplate(r.addr, expectedPt);
+            const meta = await geocodeDoorplateWithMeta(r.addr, expectedPt, { runMissSet, beforeNetwork });
+            const geo = meta.geo;
             if (geo && Number.isFinite(geo.lat) && Number.isFinite(geo.lng)) {
               r.lat = geo.lat;
               r.lng = geo.lng;
@@ -3079,8 +3366,8 @@
               r.locLabel = "⚡ 門牌查無或偏離，轉用現場電桿圖號定位";
               fallbackCount++;
             }
-            // 平滑節流間隔：每筆門牌查詢後微休眠 200ms，徹底避開國土測繪防爬蟲限流
-            await new Promise(res => setTimeout(res, 200));
+            // 快取命中零休眠；僅實際網路查詢才平滑節流 90ms（異常連敗自動退避）
+            await afterDoorplateCall(meta);
           } else if (r.code && typeof tpcFunc === "function") {
             const pt = resolvePoleCoord(r.code);
             if (pt && Number.isFinite(pt.lat) && Number.isFinite(pt.lng)) {
@@ -3128,6 +3415,7 @@
       workers.push(processNextRecord(w));
     }
     await Promise.all(workers);
+    DoorplateGeoCache.pruneIfNeeded();
 
     const geocodedRecords = records.filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lng));
     geocodedRecords.forEach(r => {
@@ -3209,9 +3497,10 @@
       setPanelOpen(true);
     }
 
+    const cacheNote = cacheHits > 0 ? `（快取命中 ${cacheHits} 筆）` : "";
     showToast(pasteMode === "merge" && hadPrevRecords
-      ? `➕ 已合併追加 ${addedCount} 筆新電表（目前共 ${state.records.length} 筆，原照片已保留）`
-      : `🎉 批次標記完成！成功定位 ${state.records.length} / ${total} 筆地址（已自動隱藏底圖設備標籤）`);
+      ? `➕ 已合併追加 ${addedCount} 筆新電表（目前共 ${state.records.length} 筆，原照片已保留）${cacheNote}`
+      : `🎉 批次標記完成！成功定位 ${state.records.length} / ${total} 筆地址（已自動隱藏底圖設備標籤）${cacheNote}`);
   }
 
   function updatePatrolToggleUI() {
