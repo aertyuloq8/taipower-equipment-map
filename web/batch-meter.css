@@ -2852,15 +2852,25 @@
   color: #475569;
   padding: 6px 8px;
 }
-/* 地圖右下角「批次標籤模式」浮動鈕：沿用定位鈕各斷點位置，僅整體上移一格 */
+/* 地圖右下角批次浮動按鈕群（標籤模式 + 全體視野）：沿用定位鈕各斷點位置與面板開啟避讓，往上整齊堆疊 */
 .map-locate-button.batch-label-mode-fab {
-  transform: translateY(-58px);
+  transform: translateY(-56px);
   flex-direction: column;
   gap: 2px;
   font-size: 17px;
 }
-.map-locate-button.batch-label-mode-fab[hidden] {
+.map-locate-button.batch-fit-bounds-fab {
+  transform: translateY(-112px);
+  flex-direction: column;
+  gap: 2px;
+  font-size: 17px;
+}
+.map-locate-button.batch-label-mode-fab[hidden],
+.map-locate-button.batch-fit-bounds-fab[hidden] {
   display: none !important;
+}
+#batchFitBoundsBtn:hover {
+  background: #eef8f9;
 }
 .batch-label-mode-fab-icon {
   line-height: 1;
@@ -2887,8 +2897,27 @@
 #batchLabelModeFab.is-mode-hidden:hover {
   background: #e2e8f0;
 }
-#batchLabelModeFab:not([hidden]) + #locationInfoPanel {
-  transform: translateY(-58px);
+/* 定位資訊卡改往左側避讓（與定位鈕同高貼齊，不再隨上方按鈕愈避愈高） */
+#batchLabelModeFab:not([hidden]) ~ #locationInfoPanel {
+  transform: translate(-58px, 56px);
+}
+@media (max-width: 768px) {
+  #batchLabelModeFab:not([hidden]) ~ #locationInfoPanel {
+    max-width: min(280px, calc(100vw - 82px));
+  }
+}
+.v2-batch-clear-footer {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed #cbd5e1;
+}
+#v2BatchMeterPanel .v2-batch-clear-footer > #batchClearAllBtn {
+  width: 100%;
+  height: 32px;
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 12px;
+  justify-content: center;
 }
 .v2-batch-adv-local-row {
   margin-top: 8px;

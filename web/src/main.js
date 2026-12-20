@@ -133,10 +133,14 @@ window.__appBooted = true;
         const willOpen = layerMenuPanel?.hidden !== false;
         if (!layerMenuPanel || !layerMenuToggle) return;
         if (willOpen) {
-          closeMapSearchPanel();
-          closeAddressPanel();
-          window.__closeSyncPanel && window.__closeSyncPanel();
           if (!collapsePanelControl()) return;
+          if (typeof window.__closeAllPanelsExcept === "function") {
+            window.__closeAllPanelsExcept("layer");
+          } else {
+            closeMapSearchPanel();
+            closeAddressPanel();
+            window.__closeSyncPanel && window.__closeSyncPanel();
+          }
         }
         layerMenuPanel.hidden = !willOpen;
         layerMenuToggle.setAttribute("aria-expanded", String(willOpen));
@@ -185,11 +189,15 @@ window.__appBooted = true;
         disableRouteLayerForTools();
         const willOpen = !mapSearchPanel.classList.contains("is-open");
         if (willOpen) {
-          closeLayerMenu();
-          window.__closeSyncPanel && window.__closeSyncPanel();
-          closeAddressPanel();
-          closeBatchMeterPanel();
           if (!collapsePanelControl()) return;
+          if (typeof window.__closeAllPanelsExcept === "function") {
+            window.__closeAllPanelsExcept("search");
+          } else {
+            closeLayerMenu();
+            window.__closeSyncPanel && window.__closeSyncPanel();
+            closeAddressPanel();
+            closeBatchMeterPanel();
+          }
         }
         mapSearchPanel.classList.toggle("is-open", willOpen);
         syncMapSearchState();
@@ -2262,7 +2270,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.37-tn";
+          verLink.textContent = "系統版本：v2.8.38-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -3211,8 +3219,12 @@ window.__appBooted = true;
         document.querySelector(".app").classList.toggle("is-panel-collapsed", collapsed);
         document.body.classList.toggle("is-panel-open", !collapsed);
         if (!collapsed) {
-          closeMapSearchPanel();
-          closeLayerMenu();
+          if (typeof window.__closeAllPanelsExcept === "function") {
+            window.__closeAllPanelsExcept("inspection");
+          } else {
+            closeMapSearchPanel();
+            closeLayerMenu();
+          }
           document.dispatchEvent(new CustomEvent("v2-inspection-open"));
         }
         syncPanelToggleState();

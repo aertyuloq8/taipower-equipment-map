@@ -2442,10 +2442,10 @@
   }
 
   function updateBatchLabelFabVisibility() {
-    const fab = document.getElementById("batchLabelModeFab");
-    if (!fab) return;
     const shouldShow = Boolean(state.records && state.records.length);
-    if (fab.hidden === shouldShow) fab.hidden = !shouldShow;
+    [document.getElementById("batchLabelModeFab"), controls.fitBoundsBtn || document.getElementById("batchFitBoundsBtn")].forEach(fab => {
+      if (fab && fab.hidden === shouldShow) fab.hidden = !shouldShow;
+    });
   }
 
   function updateBatchLabelModeUI() {
@@ -8431,7 +8431,9 @@
       }
     });
 
-    controls.fitBoundsBtn?.addEventListener("click", () => {
+    controls.fitBoundsBtn?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
       const map = getMap();
       if (map && state.records.length > 0) {
         let switchedToShowAll = false;
@@ -9379,6 +9381,8 @@
 
     // 1. 隱藏巡查排程列上的清除全部按鈕與嚴禁外洩的母檔匯出／備份按鈕
     document.getElementById("batchExportGrid")?.classList.add("is-share-mode");
+    const clearAllSection = document.getElementById("batchClearAllSection");
+    if (clearAllSection) clearAllSection.style.display = "none";
     if (controls.clearAllBtn) controls.clearAllBtn.style.display = "none";
     if (controls.exportBtn) controls.exportBtn.style.display = "none";
     const backupAccordion = document.getElementById("batchBackupAccordion");
@@ -9506,6 +9510,8 @@
       if (controls.shareUploadResultBtn) controls.shareUploadResultBtn.style.display = "none";
       if (controls.shareExitSection) controls.shareExitSection.style.display = "none";
 
+      const clearAllSection = document.getElementById("batchClearAllSection");
+      if (clearAllSection) clearAllSection.style.display = "";
       if (controls.clearAllBtn) controls.clearAllBtn.style.display = "";
       if (controls.exportBtn) controls.exportBtn.style.display = "";
 
