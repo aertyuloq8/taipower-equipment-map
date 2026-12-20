@@ -1501,6 +1501,13 @@
     } catch {}
     return window.innerWidth <= 768 ? "compact" : "full";
   }
+  const BATCH_LIST_PAGE_SIZE = 80;
+  let _batchListFilteredItems = [];
+  let _batchListRenderedCount = 0;
+  let _batchListObserver = null;
+  let _batchPhotosByUidCache = new Map();
+  const _expandedBatchCardUids = new Set();
+
   const BATCH_LABEL_MODES = ["auto", "pins", "hidden"];
   const BATCH_LABEL_MODE_KEY = "tp_batch_label_mode_v1";
   function readSavedBatchLabelMode() {
@@ -1808,6 +1815,9 @@
         ? "目前為精簡列表（一頁顯示多戶，點擊 ▾ 可展開單戶）；點擊切回完整大卡片"
         : "目前為完整大卡片；點擊切換精簡列表";
     }
+    if (!isCompact) {
+      hydrateAllMountedBatchCards();
+    }
   }
 
   // 關閉其他面板 (使用全域互斥管理器)
@@ -2036,18 +2046,7 @@
   }
 
   function applyBatchCardVisibility() {
-    if (!controls.list) return;
-    let visibleCount = 0;
-    (state.records || []).forEach((r, idx) => {
-      const hide = shouldHideRecordCard(r);
-      if (!hide) visibleCount++;
-      const card = controls.list.querySelector(`.v2-batch-item[data-meter-uid="${r.uid}"]`)
-        || controls.list.querySelector(`.v2-batch-item[data-meter-idx="${idx}"]`);
-      if (card) {
-        card.style.display = hide ? "none" : "";
-      }
-    });
-    syncQuickSearchFeedback(visibleCount);
+    renderVisibleBatchListChunks();
   }
 
   function updatePhotoFilterUI() {
@@ -2669,16 +2668,10 @@
   function applyFilters() {
     let filterMatchesCount = 0;
 
-    state.records.forEach((r, idx) => {
+    state.records.forEach((r) => {
       const matches = isRecordVisible(r);
       r.filteredOut = !matches;
       if (matches) filterMatchesCount++;
-
-      // 1. 清單卡片聯動 (正交判定：條件篩選排除 OR 巡檢已跑隱藏)
-      const card = controls.list?.querySelector(`.v2-batch-item[data-meter-idx="${idx}"]`);
-      if (card) {
-        card.style.display = shouldHideRecordCard(r) ? "none" : "";
-      }
     });
 
     // 2. 地圖 Marker 視野聯動
@@ -3482,156 +3475,235 @@
   }
 
   // 渲染分頁 2 的結果卡片
-  function renderBatchList() {
+  function buildBatchCardBadgesHtml(r) {
+    const typeBadge = r.locType === "doorplate"
+      ? `<span style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;">🏠 門牌</span>`
+      : `<span style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;">⚡ 圖號</span>`;
+    const sharedBadge = (r._clusterSize && r._clusterSize > 1)
+      ? `<span class="v2-batch-badge-shared" title="與其他 ${r._clusterSize - 1} 戶共用同一變壓器/桿位座標">⚡ 同變壓器 (${r._clusterSize}戶)</span>`
+      : "";
+    return `
+      <div class="v2-batch-item-badges">
+        ${sharedBadge}
+        ${typeBadge}
+        <button type="button" class="v2-batch-compact-collapse-btn" onclick="event.stopPropagation(); window.__toggleBatchCardExpand?.('${escapeHtml(r.uid)}');" title="收合回精簡列">▴</button>
+      </div>
+    `;
+  }
+
+  function buildBatchCardExtraHtml(r, idx) {
+    const customFields = getAllCustomFields(r);
+    const chips = [];
+    if (r.extra?.["型式"]) chips.push(`<span class="v2-batch-chip is-type">型式: ${escapeHtml(r.extra["型式"])}</span>`);
+    if (r.extra?.["契約"]) chips.push(`<span class="v2-batch-chip is-contract">契約: ${escapeHtml(r.extra["契約"])}</span>`);
+    if (r.extra?.["相別"]) chips.push(`<span class="v2-batch-chip is-phase">相別: ${escapeHtml(r.extra["相別"])}</span>`);
+    if (r.meterNo) chips.push(`<span class="v2-batch-chip">表號: ${escapeHtml(r.meterNo)}</span>`);
+    if (r.inspectTerm) chips.push(`<span class="v2-batch-chip">檢定: ${escapeHtml(r.inspectTerm)}</span>`);
+    // 若無上述台電常見規格但有其他自訂欄位，動態取前 2 項作為標籤
+    if (chips.length === 0 && customFields.length > 0) {
+      customFields.slice(0, 2).forEach(f => {
+        chips.push(`<span class="v2-batch-chip">${escapeHtml(f.key)}: ${escapeHtml(f.val)}</span>`);
+      });
+    }
+
+    const cardCollapseHtml = customFields.length > 0 ? `
+      <details class="v2-batch-card-details" onclick="event.stopPropagation()">
+        <summary class="v2-batch-card-summary">
+          <span>📋 完整資料 (${customFields.length} 欄位)</span>
+          <span class="v2-batch-card-arrow">▼</span>
+        </summary>
+        <div class="v2-batch-card-body">
+          ${customFields.map(f => `
+            <div class="v2-batch-card-row">
+              <span class="v2-batch-card-key">${escapeHtml(f.key)}:</span>
+              <span class="v2-batch-card-val">${escapeHtml(f.val)}</span>
+            </div>
+          `).join("")}
+        </div>
+      </details>
+    ` : "";
+
+    const navUrl = (Number.isFinite(r.lat) && Number.isFinite(r.lng)) ? googleNavUrl(r.lat, r.lng) : "";
+    const holdBarHtml = (state.hideInspected !== false && r.inspected && r._keepVisibleWhileEditing)
+      ? `<div class="batch-editing-hold-bar"><span>📸 已標記已跑，暫保留供續拍第 2 張或刪照</span><button type="button" class="batch-editing-hold-btn" onclick="event.stopPropagation(); window.__finishEditingBatchPhoto?.('${escapeHtml(r.uid)}');">✓ 完成隱藏</button></div>`
+      : "";
+
+    return `
+      ${chips.length > 0 ? `<div class="v2-batch-chips-row">${chips.join("")}</div>` : ""}
+      ${cardCollapseHtml}
+      ${buildBatchPhotoActionsHtml(r)}
+      ${holdBarHtml}
+      <div class="v2-batch-item-footer">
+        <button type="button" class="batch-item-act-btn is-inspect ${r.inspected ? 'is-done' : ''}" data-act-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchInspected?.('${escapeHtml(r.uid)}');" title="${r.inspected ? '點擊取消已跑並恢復顯示' : '標記此點已巡檢並隱藏'}">
+          ${r.inspected ? '✓ 已跑 (點擊復原)' : '👁️ 標記已跑'}
+        </button>
+        <div style="display:flex;gap:4px;align-items:center;">
+          ${navUrl ? `
+            <a class="popup-navigation-link batch-item-act-btn is-nav" href="${navUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="以 Google Maps 導航至此電表精確座標">
+              🗺️ 導航
+            </a>
+          ` : ""}
+          ${!state.isReadOnlyShare ? `
+            <button type="button" class="batch-item-act-btn is-del batch-remove-single-btn" data-remove-uid="${escapeHtml(r.uid)}" data-remove-idx="${idx}" onclick="event.stopPropagation(); window.__removeBatchMeter?.('${escapeHtml(r.uid)}');" title="從清單與地圖中移除此電表">
+              🗑️
+            </button>
+          ` : ""}
+        </div>
+      </div>
+    `;
+  }
+
+  function buildBatchCardShellHtml(r, idx, { hydrate = false } = {}) {
+    if (!r.seqNo) r.seqNo = idx + 1;
+    if (!r.uid) r.uid = "bm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) + "_" + r.seqNo;
+    const formattedCustNo = formatCustNo(r.custNo);
+    const photoCnt = Number(r._photoCount) || 0;
+    const isExpanded = _expandedBatchCardUids.has(r.uid);
+    const isEditingHold = Boolean(state.hideInspected !== false && r.inspected && r._keepVisibleWhileEditing);
+    const shouldHydrate = Boolean(hydrate || isExpanded || isEditingHold);
+    const cls = [
+      "v2-batch-item",
+      r.inspected ? "is-inspected" : "",
+      isExpanded ? "is-expanded" : "",
+      isEditingHold ? "has-editing-hold" : ""
+    ].filter(Boolean).join(" ");
+
+    return `
+      <div class="${cls}" data-meter-idx="${idx}" data-meter-uid="${escapeHtml(r.uid)}" data-card-hydrated="${shouldHydrate ? '1' : '0'}">
+        <div class="v2-batch-item-title">
+          <span class="v2-batch-item-title-text">
+            ${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}#${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
+          </span>
+          <div class="v2-batch-compact-actions">
+            <button type="button" class="batch-compact-act-btn is-photo ${photoCnt > 0 ? 'has-photos' : ''}" data-compact-photo-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto?.('${escapeHtml(r.uid)}');" title="現場拍照">📷${photoCnt > 0 ? photoCnt : ''}</button>
+            <button type="button" class="batch-compact-act-btn is-expand" data-compact-expand-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchCardExpand?.('${escapeHtml(r.uid)}');" title="展開此戶完整資料與已跑操作">▾</button>
+          </div>
+          ${shouldHydrate ? buildBatchCardBadgesHtml(r) : ""}
+        </div>
+        <div class="v2-batch-item-meta">
+          <span>電號: <strong>${escapeHtml(formattedCustNo || "--")}</strong></span> · 
+          <span>桿名: ${escapeHtml(r.pole || "--")}</span> · 
+          <span>圖號: <code style="font-family:monospace;font-weight:700;color:#0f766e;">${escapeHtml(r.code || "--")}</code></span>
+        </div>
+        ${shouldHydrate ? buildBatchCardExtraHtml(r, idx) : ""}
+      </div>
+    `;
+  }
+
+  function hydrateBatchCardDetails(card, r, idx) {
+    if (!card || !r || card.dataset.cardHydrated === "1") return;
+    const titleEl = card.querySelector(".v2-batch-item-title");
+    if (titleEl && !titleEl.querySelector(".v2-batch-item-badges")) {
+      titleEl.insertAdjacentHTML("beforeend", buildBatchCardBadgesHtml(r));
+    }
+    card.insertAdjacentHTML("beforeend", buildBatchCardExtraHtml(r, idx));
+    card.dataset.cardHydrated = "1";
+    const cachedPhotos = _batchPhotosByUidCache.get(r.uid);
+    if (cachedPhotos && cachedPhotos.length > 0) {
+      updateSlotUI(r.uid, cachedPhotos);
+    }
+  }
+
+  function hydrateAllMountedBatchCards() {
     if (!controls.list) return;
-    if (!state.records.length) {
+    const byUid = new Map();
+    (state.records || []).forEach((r, idx) => byUid.set(r.uid, { r, idx }));
+    controls.list.querySelectorAll('.v2-batch-item[data-card-hydrated="0"]').forEach(card => {
+      const entry = byUid.get(card.dataset.meterUid);
+      if (entry) hydrateBatchCardDetails(card, entry.r, entry.idx);
+    });
+  }
+
+  function disconnectBatchListObserver() {
+    if (_batchListObserver) {
+      _batchListObserver.disconnect();
+      _batchListObserver = null;
+    }
+  }
+
+  function updateBatchListLoadMoreFooter() {
+    if (!controls.list) return;
+    let footer = document.getElementById("batchListLoadMoreWrap");
+    const total = _batchListFilteredItems.length;
+    if (_batchListRenderedCount >= total || total === 0) {
+      disconnectBatchListObserver();
+      footer?.remove();
+      return;
+    }
+    const remaining = total - _batchListRenderedCount;
+    const nextBatch = Math.min(BATCH_LIST_PAGE_SIZE, remaining);
+    if (!footer) {
+      footer = document.createElement("div");
+      footer.id = "batchListLoadMoreWrap";
+      footer.className = "v2-batch-load-more-wrap";
+      controls.list.appendChild(footer);
+    } else {
+      controls.list.appendChild(footer);
+    }
+    footer.innerHTML = `<button id="batchListLoadMoreBtn" type="button" class="v2-batch-load-more-btn">⬇️ 載入後續 ${nextBatch} 筆（已顯示 ${_batchListRenderedCount} / ${total} 筆）</button>`;
+    setupBatchListLoadMoreObserver(footer);
+  }
+
+  function setupBatchListLoadMoreObserver(targetEl) {
+    disconnectBatchListObserver();
+    if (!targetEl || typeof IntersectionObserver === "undefined") return;
+    const rootEl = controls.panel?.querySelector(".v2-batch-inner") || null;
+    _batchListObserver = new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting) && _batchListRenderedCount < _batchListFilteredItems.length) {
+        appendNextBatchListChunk(BATCH_LIST_PAGE_SIZE);
+      }
+    }, { root: rootEl, rootMargin: "240px 0px" });
+    _batchListObserver.observe(targetEl);
+  }
+
+  function appendNextBatchListChunk(chunkSize = BATCH_LIST_PAGE_SIZE) {
+    if (!controls.list || _batchListRenderedCount >= _batchListFilteredItems.length) {
+      updateBatchListLoadMoreFooter();
+      return;
+    }
+    const start = _batchListRenderedCount;
+    const slice = _batchListFilteredItems.slice(start, start + chunkSize);
+    const defaultHydrate = state.listViewMode === "full";
+    const chunkHtml = slice.map(({ r, idx }) => buildBatchCardShellHtml(r, idx, { hydrate: defaultHydrate })).join("");
+    const footer = document.getElementById("batchListLoadMoreWrap");
+    if (footer) {
+      footer.insertAdjacentHTML("beforebegin", chunkHtml);
+    } else {
+      controls.list.insertAdjacentHTML("beforeend", chunkHtml);
+    }
+    _batchListRenderedCount += slice.length;
+    slice.forEach(({ r }) => {
+      const list = _batchPhotosByUidCache.get(r.uid);
+      if (list && list.length > 0) updateSlotUI(r.uid, list);
+    });
+    updateBatchListLoadMoreFooter();
+  }
+
+  function renderVisibleBatchListChunks() {
+    if (!controls.list) return;
+    disconnectBatchListObserver();
+    if (!state.records || !state.records.length) {
+      _batchListFilteredItems = [];
+      _batchListRenderedCount = 0;
       controls.list.innerHTML = `<div style="text-align:center;padding:24px 8px;color:#94a3b8;font-size:12px;">尚未標記任何電表，請在第一頁貼上並點擊開始標記。</div>`;
       syncQuickSearchFeedback(0);
       return;
     }
-
-    const html = state.records.map((r, idx) => {
-      const typeBadge = r.locType === "doorplate"
-        ? `<span style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;">🏠 門牌</span>`
-        : `<span style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;">⚡ 圖號</span>`;
-
-      const formattedCustNo = formatCustNo(r.custNo);
-      const customFields = getAllCustomFields(r);
-
-      const chips = [];
-      if (r.extra?.["型式"]) chips.push(`<span class="v2-batch-chip is-type">型式: ${escapeHtml(r.extra["型式"])}</span>`);
-      if (r.extra?.["契約"]) chips.push(`<span class="v2-batch-chip is-contract">契約: ${escapeHtml(r.extra["契約"])}</span>`);
-      if (r.extra?.["相別"]) chips.push(`<span class="v2-batch-chip is-phase">相別: ${escapeHtml(r.extra["相別"])}</span>`);
-      if (r.meterNo) chips.push(`<span class="v2-batch-chip">表號: ${escapeHtml(r.meterNo)}</span>`);
-      if (r.inspectTerm) chips.push(`<span class="v2-batch-chip">檢定: ${escapeHtml(r.inspectTerm)}</span>`);
-      // 若無上述台電常見規格但有其他自訂欄位，動態取前 2 項作為標籤
-      if (chips.length === 0 && customFields.length > 0) {
-        customFields.slice(0, 2).forEach(f => {
-          chips.push(`<span class="v2-batch-chip">${escapeHtml(f.key)}: ${escapeHtml(f.val)}</span>`);
-        });
-      }
-
-      const cardCollapseHtml = customFields.length > 0 ? `
-        <details class="v2-batch-card-details" onclick="event.stopPropagation()">
-          <summary class="v2-batch-card-summary">
-            <span>📋 完整資料 (${customFields.length} 欄位)</span>
-            <span class="v2-batch-card-arrow">▼</span>
-          </summary>
-          <div class="v2-batch-card-body">
-            ${customFields.map(f => `
-              <div class="v2-batch-card-row">
-                <span class="v2-batch-card-key">${escapeHtml(f.key)}:</span>
-                <span class="v2-batch-card-val">${escapeHtml(f.val)}</span>
-              </div>
-            `).join("")}
-          </div>
-        </details>
-      ` : "";
-
-      const sharedBadge = (r._clusterSize && r._clusterSize > 1)
-        ? `<span class="v2-batch-badge-shared" title="與其他 ${r._clusterSize - 1} 戶共用同一變壓器/桿位座標">⚡ 同變壓器 (${r._clusterSize}戶)</span>`
-        : "";
-
-      if (!r.seqNo) r.seqNo = idx + 1;
-      if (!r.uid) r.uid = "bm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) + "_" + r.seqNo;
-
-      const isHidden = shouldHideRecordCard(r);
-      const navUrl = (Number.isFinite(r.lat) && Number.isFinite(r.lng)) ? googleNavUrl(r.lat, r.lng) : "";
-
-      const photoCnt = Number(r._photoCount) || 0;
-      return `
-        <div class="v2-batch-item ${r.inspected ? 'is-inspected' : ''}" data-meter-idx="${idx}" data-meter-uid="${r.uid}" ${isHidden ? 'style="display:none;"' : ""}>
-          <div class="v2-batch-item-title">
-            <span class="v2-batch-item-title-text">
-              ${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}#${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
-            </span>
-            <div class="v2-batch-compact-actions">
-              <button type="button" class="batch-compact-act-btn is-photo ${photoCnt > 0 ? 'has-photos' : ''}" data-compact-photo-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto?.('${escapeHtml(r.uid)}');" title="現場拍照">📷${photoCnt > 0 ? photoCnt : ''}</button>
-              <button type="button" class="batch-compact-act-btn is-expand" data-compact-expand-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchCardExpand?.('${escapeHtml(r.uid)}');" title="展開此戶完整資料與已跑操作">▾</button>
-            </div>
-            <div class="v2-batch-item-badges">
-              ${sharedBadge}
-              ${typeBadge}
-              <button type="button" class="v2-batch-compact-collapse-btn" onclick="event.stopPropagation(); window.__toggleBatchCardExpand?.('${escapeHtml(r.uid)}');" title="收合回精簡列">▴</button>
-            </div>
-          </div>
-          <div class="v2-batch-item-meta">
-            <span>電號: <strong>${escapeHtml(formattedCustNo || "--")}</strong></span> · 
-            <span>桿名: ${escapeHtml(r.pole || "--")}</span> · 
-            <span>圖號: <code style="font-family:monospace;font-weight:700;color:#0f766e;">${escapeHtml(r.code || "--")}</code></span>
-          </div>
-          ${chips.length > 0 ? `<div class="v2-batch-chips-row">${chips.join("")}</div>` : ""}
-          ${cardCollapseHtml}
-          <!-- 多張現場拍照 -->
-          ${buildBatchPhotoActionsHtml(r)}
-          <div class="v2-batch-item-footer">
-            <button type="button" class="batch-item-act-btn is-inspect ${r.inspected ? 'is-done' : ''}" data-act-uid="${r.uid}" onclick="event.stopPropagation(); window.__toggleBatchInspected?.('${r.uid}');" title="${r.inspected ? '點擊取消已跑並恢復顯示' : '標記此點已巡檢並隱藏'}">
-              ${r.inspected ? '✓ 已跑 (點擊復原)' : '👁️ 標記已跑'}
-            </button>
-            <div style="display:flex;gap:4px;align-items:center;">
-              ${navUrl ? `
-                <a class="popup-navigation-link batch-item-act-btn is-nav" href="${navUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="以 Google Maps 導航至此電表精確座標">
-                  🗺️ 導航
-                </a>
-              ` : ""}
-              ${!state.isReadOnlyShare ? `
-                <button type="button" class="batch-item-act-btn is-del batch-remove-single-btn" data-remove-uid="${r.uid}" data-remove-idx="${idx}" onclick="event.stopPropagation(); window.__removeBatchMeter?.('${r.uid}');" title="從清單與地圖中移除此電表">
-                  🗑️
-                </button>
-              ` : ''}
-            </div>
-          </div>
-        </div>
-      `;
-    }).join("");
-
-    controls.list.innerHTML = html;
-    applyListViewMode(state.listViewMode, { persist: false });
-    syncQuickSearchFeedback(state.records.filter(r => !shouldHideRecordCard(r)).length);
-    refreshAllBatchPhotoSlots();
-
-    // 綁定卡片點擊聚焦
-    controls.list.querySelectorAll(".v2-batch-item").forEach(el => {
-      el.addEventListener("click", () => {
-        const uid = el.dataset.meterUid;
-        releaseEditingHold(uid);
-        clearTempInspectPeeks(uid);
-        const r = state.records.find(item => item.uid === uid) || state.records[parseInt(el.dataset.meterIdx, 10)];
-        const map = getMap();
-        if (map && r && Number.isFinite(r.lat) && Number.isFinite(r.lng)) {
-          if (!state.showLabels) {
-            toggleBatchLabels(true); // 使用者點選特定項目查看時，自動還原顯示標籤與標記
-          }
-          r._tempInspectPeek = true;
-          if (r.marker && !state.layerGroup.hasLayer(r.marker)) {
-            state.layerGroup.addLayer(r.marker);
-            syncBatchMarkerTooltip(r.marker);
-          }
-          const flySeq = ++_pendingFlyPopupSeq;
-          map.flyTo([r.lat, r.lng], Math.max(map.getZoom(), 17), { duration: 0.8 });
-          if (r.marker) {
-            setTimeout(() => {
-              if (flySeq !== _pendingFlyPopupSeq) return;
-              if (!state.layerGroup.hasLayer(r.marker)) {
-                state.layerGroup.addLayer(r.marker);
-                syncBatchMarkerTooltip(r.marker);
-              }
-              r.marker.openPopup();
-              // 若為同變壓器多電表，自動將彈窗內對應電表捲入視野並短暫高亮
-              setTimeout(() => {
-                const targetEl = document.querySelector(`.batch-popup-meter-item[data-popup-meter-uid="${r.uid}"]`)
-                  || document.querySelector(`.batch-popup-meter-item[data-popup-meter-idx="${el.dataset.meterIdx}"]`);
-                if (targetEl) {
-                  targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                  targetEl.style.boxShadow = "0 0 0 2px #0f766e";
-                  setTimeout(() => { targetEl.style.boxShadow = ""; }, 1800);
-                }
-              }, 120);
-            }, 400);
-          }
-        }
-      });
+    _batchListFilteredItems = [];
+    state.records.forEach((r, idx) => {
+      if (!shouldHideRecordCard(r)) _batchListFilteredItems.push({ r, idx });
     });
+    _batchListRenderedCount = 0;
+    controls.list.innerHTML = "";
+    appendNextBatchListChunk(BATCH_LIST_PAGE_SIZE);
+    syncQuickSearchFeedback(_batchListFilteredItems.length);
+  }
+
+  function renderBatchList() {
+    if (!controls.list) return;
+    renderVisibleBatchListChunks();
+    applyListViewMode(state.listViewMode, { persist: false });
+    refreshAllBatchPhotoSlots();
   }
 
   // 匯出帶座標與導航連結的 Excel
@@ -3958,6 +4030,7 @@
     if (!window.BatchPhotoDB) return;
     try {
       const photos = await window.BatchPhotoDB.getPhotoListForUid(uid);
+      _batchPhotosByUidCache.set(uid, photos);
       updateSlotUI(uid, photos);
 
       // 智慧連動判定：根據剩餘相片數自動判定是否已跑 (有照片皆為已跑，0張自動恢復為未跑)
@@ -4090,12 +4163,21 @@
       state.orphanPhotoCount = state.isReadOnlyShare ? 0 : orphanCount;
       state.orphanPhotoBytes = state.isReadOnlyShare ? 0 : orphanBytes;
 
+      const mountedUids = new Set();
+      controls.list?.querySelectorAll(".v2-batch-item[data-meter-uid]").forEach(el => {
+        if (el.dataset.meterUid) mountedUids.add(el.dataset.meterUid);
+      });
+      document.querySelectorAll(".batch-popup-card [data-photo-uid]").forEach(el => {
+        if (el.dataset.photoUid) mountedUids.add(el.dataset.photoUid);
+      });
+      _batchPhotosByUidCache = new Map();
       state.records.forEach(r => {
         const list = window.BatchPhotoDB.sortPhotos(photosByUid.get(r.uid) || []);
+        _batchPhotosByUidCache.set(r.uid, list);
         r._photoCount = list.length;
         r._hasTodayPhoto = list.some(p => getBatchPhotoDateKey(p) === todayKey);
         r._photoBytes = list.reduce((s, p) => s + (Number(p?.size || p?.blob?.size) || 0), 0);
-        updateSlotUI(r.uid, list);
+        if (mountedUids.has(r.uid)) updateSlotUI(r.uid, list);
       });
       updatePhotoFilterUI();
       applyBatchCardVisibility();
@@ -8347,6 +8429,11 @@
     if (!state.records.length) return;
     if (state.layerGroup) state.layerGroup.clearLayers();
     state.records = [];
+    _expandedBatchCardUids.clear();
+    _batchPhotosByUidCache.clear();
+    _batchListFilteredItems = [];
+    _batchListRenderedCount = 0;
+    disconnectBatchListObserver();
     state.activeFilters = {};
     state.photoStatusFilter = "all";
     clearQuickSearchInput(false);
@@ -8380,6 +8467,57 @@
 
     controls.toggle?.addEventListener("click", () => setPanelOpen(!controls.panel?.classList.contains("is-open")));
     controls.close?.addEventListener("click", () => setPanelOpen(false));
+
+    // 清單區單一事件委派（涵蓋載入更多與點擊卡片聚焦地圖，避免上千筆重複綁定）
+    controls.list?.addEventListener("click", (e) => {
+      const moreBtn = e.target.closest("#batchListLoadMoreBtn");
+      if (moreBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        appendNextBatchListChunk(BATCH_LIST_PAGE_SIZE);
+        return;
+      }
+      if (e.target.closest("button, a, summary, details, input, .batch-photo-thumb-wrap")) return;
+      const el = e.target.closest(".v2-batch-item");
+      if (!el) return;
+      const uid = el.dataset.meterUid;
+      releaseEditingHold(uid);
+      clearTempInspectPeeks(uid);
+      const r = state.records.find(item => item.uid === uid) || state.records[parseInt(el.dataset.meterIdx, 10)];
+      const map = getMap();
+      if (map && r && Number.isFinite(r.lat) && Number.isFinite(r.lng)) {
+        if (!state.showLabels) {
+          toggleBatchLabels(true); // 使用者點選特定項目查看時，自動還原顯示標籤與標記
+        }
+        r._tempInspectPeek = true;
+        if (r.marker && !state.layerGroup.hasLayer(r.marker)) {
+          state.layerGroup.addLayer(r.marker);
+          syncBatchMarkerTooltip(r.marker);
+        }
+        const flySeq = ++_pendingFlyPopupSeq;
+        map.flyTo([r.lat, r.lng], Math.max(map.getZoom(), 17), { duration: 0.8 });
+        if (r.marker) {
+          setTimeout(() => {
+            if (flySeq !== _pendingFlyPopupSeq) return;
+            if (!state.layerGroup.hasLayer(r.marker)) {
+              state.layerGroup.addLayer(r.marker);
+              syncBatchMarkerTooltip(r.marker);
+            }
+            r.marker.openPopup();
+            // 若為同變壓器多電表，自動將彈窗內對應電表捲入視野並短暫高亮
+            setTimeout(() => {
+              const targetEl = document.querySelector(`.batch-popup-meter-item[data-popup-meter-uid="${r.uid}"]`)
+                || document.querySelector(`.batch-popup-meter-item[data-popup-meter-idx="${el.dataset.meterIdx}"]`);
+              if (targetEl) {
+                targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                targetEl.style.boxShadow = "0 0 0 2px #0f766e";
+                setTimeout(() => { targetEl.style.boxShadow = ""; }, 1800);
+              }
+            }, 120);
+          }, 400);
+        }
+      }
+    });
 
     controls.tabs?.forEach(btn => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -8444,8 +8582,8 @@
           state.records.forEach(r => {
             r._keepVisibleWhileEditing = false;
             r._tempInspectPeek = false;
-            updateCardInspectedUI(r);
           });
+          applyBatchCardVisibility();
           updateSummaryBadges();
         }
         if (!state.showLabels) {
@@ -8692,7 +8830,18 @@
   window.__toggleBatchCardExpand = function(uid) {
     const card = document.querySelector(`.v2-batch-item[data-meter-uid="${uid}"]`);
     if (!card) return;
-    card.classList.toggle("is-expanded");
+    const willExpand = !card.classList.contains("is-expanded");
+    if (willExpand) {
+      if (card.dataset.cardHydrated !== "1") {
+        const idx = state.records.findIndex(item => item.uid === uid);
+        if (idx >= 0) hydrateBatchCardDetails(card, state.records[idx], idx);
+      }
+      _expandedBatchCardUids.add(uid);
+      card.classList.add("is-expanded");
+    } else {
+      _expandedBatchCardUids.delete(uid);
+      card.classList.remove("is-expanded");
+    }
   };
 
   function syncHoldBarDOM(container, record, hintText) {
@@ -8721,6 +8870,11 @@
   function updateCardInspectedUI(record) {
     const card = document.querySelector(`.v2-batch-item[data-meter-uid="${record.uid}"]`);
     if (!card) return;
+
+    if (record._keepVisibleWhileEditing && card.dataset.cardHydrated !== "1") {
+      const idx = state.records.indexOf(record);
+      if (idx >= 0) hydrateBatchCardDetails(card, record, idx);
+    }
 
     card.classList.toggle("is-inspected", record.inspected);
 
@@ -8881,8 +9035,8 @@
     state.records.forEach(r => {
       r._keepVisibleWhileEditing = false;
       r._tempInspectPeek = false;
-      updateCardInspectedUI(r);
     });
+    applyBatchCardVisibility();
 
     // 2. 地圖圖層與視野動態裁切
     updateBatchViewportCulling();
@@ -8914,6 +9068,11 @@
         updateFilterStatusUI(state.records.length);
       } else {
         state.records = [];
+    _expandedBatchCardUids.clear();
+    _batchPhotosByUidCache.clear();
+    _batchListFilteredItems = [];
+    _batchListRenderedCount = 0;
+    disconnectBatchListObserver();
         state._dominantDistrict = "";
         if (state.layerGroup) state.layerGroup.clearLayers();
         renderBatchList();

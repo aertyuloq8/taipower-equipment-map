@@ -93,8 +93,12 @@
         cursor: pointer;
         font-weight: 800;
         padding: 0 12px;
+        -webkit-tap-highlight-color: transparent;
+        touch-action: manipulation;
       }
-      button:hover:not([style*="background"]):not(.v2-bookmark-drive):not(.v2-bookmark-delete):not(.popup-clear-location-button) { background: #e8f1f2; }
+      @media (hover: hover) and (pointer: fine) {
+        button:hover:not([style*="background"]):not(.v2-bookmark-drive):not(.v2-bookmark-delete):not(.popup-clear-location-button) { background: #e8f1f2; }
+      }
       button:disabled { cursor: progress; opacity: 0.7; }
       .icon-button {
         align-items: center;
@@ -106,7 +110,9 @@
         justify-content: center;
         padding: 0;
         width: 38px;
+        transition: transform 0.12s ease, background-color 0.14s ease, border-color 0.14s ease;
       }
+      .icon-button:active:not(:disabled) { transform: scale(0.94); }
       .btn-global-toggle {
         width: 100%;
         min-height: 36px;
@@ -310,11 +316,13 @@
         padding: 0 14px;
         width: auto;
       }
-      .panel-collapse-button:hover,
-      .panel-collapse-button:focus-visible {
-        background: #e3eef2;
-        border-color: var(--line);
-        color: var(--accent-dark);
+      @media (hover: hover) and (pointer: fine) {
+        .panel-collapse-button:hover,
+        .panel-collapse-button:focus-visible {
+          background: #e3eef2;
+          border-color: var(--line);
+          color: var(--accent-dark);
+        }
       }
       .storage-health {
         background: #f8fafc;
@@ -397,9 +405,11 @@
         width: 100%;
         transition: background-color 0.15s ease, border-color 0.15s ease;
       }
-      .storage-clean-button:hover {
-        background: #ffe4e6;
-        border-color: #fda4af;
+      @media (hover: hover) and (pointer: fine) {
+        .storage-clean-button:hover {
+          background: #ffe4e6;
+          border-color: #fda4af;
+        }
       }
       .storage-clean-button:disabled {
         opacity: 0.6;
@@ -432,7 +442,9 @@
         font-size: 12px;
         padding: 0 10px;
       }
-      .photo-panel-actions button:hover { background: #eef8f9; }
+      @media (hover: hover) and (pointer: fine) {
+        .photo-panel-actions button:hover { background: #eef8f9; }
+      }
       .photo-strip {
         display: flex;
         gap: 8px;
@@ -528,7 +540,9 @@
         min-height: 32px;
         padding: 0 14px;
       }
-      .tab-scroll-controls button:hover { background: #e3eef2; }
+      @media (hover: hover) and (pointer: fine) {
+        .tab-scroll-controls button:hover { background: #e3eef2; }
+      }
       .photo-browser-toolbar {
         display: flex;
         gap: 8px;
@@ -554,7 +568,9 @@
         min-height: 30px;
         padding: 0 8px;
       }
-      .photo-browser-batch-actions button:hover { background: #eef8f9; }
+      @media (hover: hover) and (pointer: fine) {
+        .photo-browser-batch-actions button:hover { background: #eef8f9; }
+      }
       .photo-browser-batch-actions button:disabled { color: #94a3b8; cursor: not-allowed; }
       #photoBrowserDeleteSelectedBtn,
       #photoBrowserDeleteAllBtn { color: #b91c1c; }
@@ -677,7 +693,9 @@
         min-height: 30px;
         padding: 0 10px;
       }
-      .photo-record-actions button:hover { background: #eef8f9; }
+      @media (hover: hover) and (pointer: fine) {
+        .photo-record-actions button:hover { background: #eef8f9; }
+      }
       .photo-record-defect {
         background: #fffbeb;
         border-left: 3px solid var(--amber);
@@ -978,9 +996,22 @@
         top: auto;
         width: 48px;
         z-index: var(--control-z);
+        --fab-y: 0px;
+        transform: translateY(var(--fab-y, 0px));
+        transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+        -webkit-tap-highlight-color: transparent;
+        touch-action: manipulation;
+        user-select: none;
       }
-      .map-locate-button:hover { background: #eef8f9; }
+      @media (hover: hover) and (pointer: fine) {
+        .map-locate-button:hover { background: #eef8f9; }
+      }
+      .map-locate-button:active:not(:disabled) {
+        transform: translateY(var(--fab-y, 0px)) scale(0.91);
+        background: #dbeafe;
+      }
       .map-locate-button.is-active { background: var(--blue); border-color: var(--blue); color: #fff; }
+      .map-locate-button.is-active:active:not(:disabled) { background: #1d4ed8; }
       .map-locate-button.is-error { background: #fff7ed; border-color: #fdba74; color: #c2410c; }
       .map-locate-button.is-loading { animation: location-button-pulse 1.2s ease-in-out infinite; }
       @keyframes location-button-pulse {
@@ -1285,7 +1316,9 @@
         min-height: 30px;
         padding: 4px 10px;
       }
-      .popup-clear-location-button:hover { background: #eef2f5; border-color: #94a3b8; color: var(--text); }
+      @media (hover: hover) and (pointer: fine) {
+        .popup-clear-location-button:hover { background: #eef2f5; border-color: #94a3b8; color: var(--text); }
+      }
       .leaflet-popup-content {
         min-width: 225px !important;
         max-width: 70vw !important;
@@ -1586,8 +1619,12 @@
         font-size: 14px;
         font-weight: 800;
         cursor: pointer;
+        transition: transform 0.12s ease, background-color 0.14s ease, border-color 0.14s ease;
       }
-      .map-search-btn:hover { background: #eef8f9; color: var(--accent); }
+      @media (hover: hover) and (pointer: fine) {
+        .map-search-btn:hover:not(.is-active) { background: #eef8f9; color: var(--accent); }
+      }
+      .map-search-btn:active:not(:disabled) { transform: scale(0.95); }
       .map-search-btn.is-active {
         background: var(--accent);
         border-color: var(--accent-dark);
