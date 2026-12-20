@@ -176,6 +176,8 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
 }
 .v2-batch-item:hover {
   background: #f0fdf4;
@@ -2492,6 +2494,7 @@
   padding: 6px 8px;
   gap: 2px;
   border-radius: 7px;
+  contain-intrinsic-size: auto 42px;
 }
 #batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-item-title {
   gap: 6px;
@@ -2873,10 +2876,19 @@
   border-color: #93c5fd;
   color: #1d4ed8;
 }
+#batchLabelModeFab.is-mode-pins:hover {
+  background: #dbeafe;
+}
 .map-locate-button.batch-label-mode-fab.is-mode-hidden {
   background: #f1f5f9;
   border-color: #cbd5e1;
   color: #64748b;
+}
+#batchLabelModeFab.is-mode-hidden:hover {
+  background: #e2e8f0;
+}
+#batchLabelModeFab:not([hidden]) + #locationInfoPanel {
+  transform: translateY(-58px);
 }
 .v2-batch-adv-local-row {
   margin-top: 8px;
