@@ -1127,28 +1127,43 @@
     return Boolean(data && (data.ok || Array.isArray(data.results)));
   }
 
-  async function gasJsonpDoorplate(addr) {
-    let lastData = await gasJsonpDoorplateSingle(addr, 12000);
-    if (hasNonEmptyDoorplateResults(lastData)) {
-      return { data: lastData, hadTransportError: false };
+  async function gasJsonpDoorplate(queryAddr, rawAddr = "") {
+    const isVerifiedHit = (d) =>
+      hasNonEmptyDoorplateResults(d) && hasVerifiedDoorplateMatch(queryAddr, d.results);
+
+    const variants = [];
+    const pushVariant = (w) => {
+      const s = String(w || "").trim();
+      if (s && !variants.includes(s)) variants.push(s);
+    };
+
+    // 第 1 順位：乾淨無郵遞區號標準主門牌（台南市...）
+    pushVariant(queryAddr);
+    // 第 2 順位：台 ↔ 臺 異體字交換（可繞開 GAS 單鍵誤快取與 NLSC 異體字索引差異）
+    if (queryAddr.includes("台")) {
+      pushVariant(queryAddr.replace(/台/g, "臺"));
+    } else if (queryAddr.includes("臺")) {
+      pushVariant(queryAddr.replace(/臺/g, "台"));
     }
-    // 實證發現：國土測繪伺服器節點抖動時會回傳 HTTP 200 空結果
-    // 退避 800ms 進行第 1 次重試（避開瞬時抖動與限流視窗）
-    await new Promise(r => setTimeout(r, 800));
-    const d2 = await gasJsonpDoorplateSingle(addr, 10000);
-    if (hasNonEmptyDoorplateResults(d2)) {
-      return { data: d2, hadTransportError: false };
-    }
-    if (d2) lastData = d2;
-    // 若仍無結果且包含「台」或「臺」，交換異體字進行第 2 次容錯重試
-    if (addr.includes("台") || addr.includes("臺")) {
-      const altAddr = addr.includes("台") ? addr.replace(/台/g, "臺") : addr.replace(/臺/g, "台");
-      await new Promise(r => setTimeout(r, 500));
-      const d3 = await gasJsonpDoorplateSingle(altAddr, 8000);
-      if (hasNonEmptyDoorplateResults(d3)) {
-        return { data: d3, hadTransportError: false };
+    // 第 3 順位：原始地址（含樓層/郵遞區號）→ 3 碼郵遞區號 → 加「1樓」
+    const cleanRaw = rawAddr ? cleanAddrStr(rawAddr) : "";
+    if (cleanRaw && cleanRaw.includes("號")) pushVariant(cleanRaw);
+    const zipVariant = buildZipDoorplateQuery(queryAddr);
+    if (zipVariant) pushVariant(zipVariant);
+    if (queryAddr.includes("號")) pushVariant(queryAddr + "1樓");
+
+    const tries = variants.slice(0, 3);
+    const timeouts = [12000, 10000, 8000];
+    const delays = [0, 800, 500];
+    let lastData = null;
+
+    for (let i = 0; i < tries.length; i++) {
+      if (delays[i] > 0) await new Promise(r => setTimeout(r, delays[i]));
+      const d = await gasJsonpDoorplateSingle(tries[i], timeouts[i]);
+      if (isVerifiedHit(d)) {
+        return { data: d, hadTransportError: false };
       }
-      if (d3) lastData = d3;
+      if (d) lastData = d;
     }
     return { data: lastData, hadTransportError: !isValidDoorplateResponse(lastData) };
   }
@@ -1329,8 +1344,24 @@
     [/^新北(?!市)/g, "新北市"]
   ];
 
+  const chineseDigitMap = { "零": 0, "〇": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9 };
+  function chineseNumToArabic(cn) {
+    const s = String(cn || "");
+    if (!s) return s;
+    const idx = s.indexOf("十");
+    if (idx !== -1) {
+      const tens = idx === 0 ? 1 : (chineseDigitMap[s[0]] || 0);
+      const ones = idx === s.length - 1 ? 0 : (chineseDigitMap[s[s.length - 1]] || 0);
+      const val = tens * 10 + ones;
+      return val > 0 ? String(val) : s;
+    }
+    if (s.length === 1 && s in chineseDigitMap) return String(chineseDigitMap[s]);
+    return s;
+  }
+
   function cleanAddrStr(s) {
     let str = String(s || "").normalize("NFKC")
+      .replace(/[–—−]/g, "-")
       .replace(/[台臺]/g, "台")
       .replace(/[腳脚]/g, "腳")
       .replace(/[峰峯]/g, "峰")
@@ -1350,11 +1381,13 @@
     str = str.replace(/第([一二三四五六七八九十\d]+)段/g, "$1段");
     // 將阿拉伯數字段 (1段~10段) 自動轉換為國字段 (一段~十段)，100% 契合內政部國土測繪圖資
     str = str.replace(/([1-9]|10)段/g, (_, num) => `${digitToChinese[num]}段`);
+    // 將國字巷／弄（如「一弄」「二十一巷」）轉為阿拉伯數字（如「1弄」「21巷」），契合 NLSC 查詢與比對
+    str = str.replace(/([一二三四五六七八九十]+)(巷|弄)/g, (_, cn, unit) => `${chineseNumToArabic(cn)}${unit}`);
 
     return str;
   }
 
-  // 臺南市 37 區 3 碼郵遞區號對照表（實證國土測繪 QuerySearch 缺乏 3 碼郵遞區號時易命中錯誤路名索引）
+  // 臺南市 37 區 3 碼郵遞區號對照表（供補查變體使用，繞開國土測繪偶發錯路索引與 GAS 舊快取）
   const TAINAN_DISTRICT_ZIP = {
     "中西區": "700", "東區": "701", "南區": "702", "北區": "704", "安平區": "708", "安南區": "709",
     "永康區": "710", "歸仁區": "711", "新化區": "712", "左鎮區": "713", "玉井區": "714", "楠西區": "715",
@@ -1368,13 +1401,11 @@
   function normalizeDoorplateQueryKey(addr) {
     let s = cleanAddrStr(addr);
     if (!s) return "";
-    // 1. 擷取並暫存開頭 3 碼郵遞區號（支援 3~6 碼格式，後續統一補回 3 碼以確保國土測繪查詢精準）
-    const mZip = s.match(/^(\d{3})\d{0,3}(?=[\u4e00-\u9fff])/);
-    let zip3 = mZip ? mZip[1] : "";
-    if (mZip) {
-      s = s.slice(mZip[0].length);
-    }
-    // 2. 含「號」標準門牌：保留到「號」及緊接其後的子門牌（如 47號之1 / 47-1號 / 47之1號），
+    // 1. 去除開頭 3~6 碼郵遞區號（首輪統一以乾淨縣市區路號查詢；補查階段自動改送 3 碼郵遞區號變體）
+    s = s.replace(/^\d{3,6}(?=[\u4e00-\u9fff])/, "");
+    // 2. 合併門牌多號寫法（例如「213‧215號」→「213號」，不影響「-」「之」子門牌）
+    s = s.replace(/(\d+)[‧・、，,]\d+號/g, "$1號");
+    // 3. 含「號」標準門牌：保留到「號」及緊接其後的子門牌（如 47號之1 / 47-1號 / 47之1號），
     //    排除樓層/室別/公用附記（如 60號一樓 / 60號3F / 60號B1 / 60號之12樓 / 60號公用）
     const mNo = s.match(/^(.*?\d+(?:[-－之]\d+)?號)(?:([-－之]\d+)(?![\d樓層Ff室]))?/);
     if (mNo) {
@@ -1384,14 +1415,17 @@
     } else {
       s = s.replace(/(?:地下[一二三四五六七八九十\d]*[樓層]?|[Bb]\d+|[一二三四五六七八九十\d]+(?:[-－至到、][一二三四五六七八九十\d]+)?[樓層Ff]|頂樓|夾層|騎樓|公用|公設|電梯|梯間).*$/g, "");
     }
-    s = s.trim();
-    if (!s) return "";
-    // 3. 臺南市各區強制校正為正確 3 碼郵遞區號；其他縣市保留原始 3 碼郵遞區號
-    const { county, district } = extractCountyDistrict(s);
+    return s.trim();
+  }
+
+  function buildZipDoorplateQuery(queryAddr) {
+    const bare = String(queryAddr || "").replace(/^\d{3,6}(?=[\u4e00-\u9fff])/, "").trim();
+    if (!bare) return "";
+    const { county, district } = extractCountyDistrict(bare);
     if ((!county || county === "台南市") && district && TAINAN_DISTRICT_ZIP[district]) {
-      zip3 = TAINAN_DISTRICT_ZIP[district];
+      return TAINAN_DISTRICT_ZIP[district] + bare;
     }
-    return (zip3 ? zip3 + s : s).trim();
+    return "";
   }
 
   function toDoorplateCacheKey(queryAddr) {
@@ -1409,6 +1443,7 @@
     resetBatchApiSupport: () => { gasBatchApiSupported = null; },
     getBatchApiSupported: () => gasBatchApiSupported,
     normalizeDoorplateQueryKey,
+    buildZipDoorplateQuery,
     toDoorplateCacheKey
   };
 
@@ -1655,7 +1690,7 @@
         if (opts && typeof opts.beforeNetwork === "function") {
           await opts.beforeNetwork();
         }
-        const { data, hadTransportError } = await gasJsonpDoorplate(queryAddr);
+        const { data, hadTransportError } = await gasJsonpDoorplate(queryAddr, addr);
         const trimmed = (data && (data.ok || Array.isArray(data.results)))
           ? trimDoorplateResults(data.results)
           : [];
@@ -3499,10 +3534,14 @@
           let retryDone = 0;
           let retryErrors = 0;
           while (retryCursor < batchEmptyRetryEntries.length) {
-            const chunk = takeNextBatchChunk(batchEmptyRetryEntries, retryCursor, 4, 1900);
+            const chunk = takeNextBatchChunk(batchEmptyRetryEntries, retryCursor, 4, 1850);
             if (!chunk.length) break;
             retryCursor += chunk.length;
-            const words = chunk.map(e => e.queryAddr);
+            const retryWordMap = chunk.map(e => ({
+              entry: e,
+              retryWord: buildZipDoorplateQuery(e.queryAddr) || (e.queryAddr.includes("台") ? e.queryAddr.replace(/台/g, "臺") : e.queryAddr)
+            }));
+            const words = retryWordMap.map(m => m.retryWord);
             controls.progressText.textContent = `正在補查未命中門牌 (${retryDone}/${batchEmptyRetryEntries.length} 處)...`;
             const resp = await gasJsonpDoorplateBatch(words, 25000);
             if (resp.status === "unsupported") break;
@@ -3510,15 +3549,15 @@
               batchNetworkChunks++;
               batchServerCacheHits += resp.cacheHits;
               retryErrors = 0;
-              for (const entry of chunk) {
-                const item = resp.items[entry.queryAddr];
+              for (const { entry, retryWord } of retryWordMap) {
+                const item = resp.items[retryWord] || resp.items[entry.queryAddr];
                 const trimmed = (item && Array.isArray(item.results)) ? trimDoorplateResults(item.results) : [];
                 if (trimmed.length > 0 && hasVerifiedDoorplateMatch(entry.queryAddr, trimmed)) {
                   doorplateCache.set(entry.cacheKey, trimmed);
                   idbWritePromises.push(DoorplateGeoCache.set(entry.cacheKey, trimmed));
                   prewarmedNetworkKeys.add(entry.cacheKey);
                 }
-                // 補查仍空者依舊不寫入 runMissSet，交由階段 C 單筆三試最終確認
+                // 補查仍空或錯路者依舊不寫入 runMissSet，交由階段 C 多變體單筆最終確認
               }
               retryDone += chunk.length;
               const pct = 60 + Math.min(15, Math.round((retryDone / batchEmptyRetryEntries.length) * 15));
