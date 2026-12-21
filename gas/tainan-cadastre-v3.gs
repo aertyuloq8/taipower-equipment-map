@@ -3,7 +3,7 @@
  *
  * 公開入口支援 action=parcel（GeoJSON）、action=parcelImage（國土測繪 PNG 圖層）、
  * action=addr（國土測繪精確門牌清單，V2 電子門牌搜尋）、
- * action=addrGeo（單筆門牌經緯度定位，含 6 小時共用快取）與
+ * action=addrGeo（單筆門牌經緯度定位，含 6 小時共用快取與防串台自動重試）與
  * action=addrGeoBatch（批次門牌經緯度定位，UrlFetchApp.fetchAll 並行 + 6 小時共用快取）。
  * 查詢條件固定為「臺南市 + 行政區 + 地段 + 地號」或門牌關鍵字。
  * 它不是通用 HTTP Proxy，也絕不把上游 ArcGIS Token 回傳給瀏覽器。
@@ -26,12 +26,12 @@ var CADASTRE_CONFIG = {
   nationalSectionUrl: "https://easymap.moi.gov.tw/Z10Web/City_json_getSectionList",
   nationalMapImageUrl: "https://easymap.moi.gov.tw/Z10Web/Land_json_getMapImageLayers",
   tokenCacheKey: "tainan-arcgis-session-token-v1",
-  // v2 會回傳完整地籍屬性；變更前綴可避免沿用只含少數欄位的舊快取。
-  queryCachePrefix: "tainan-parcel-v2:",
-  imageCachePrefix: "tainan-image-parcel-v1:",
+  // v3 / v2：修正 SHA-256 未指定 UTF-8 導致同長度中文/全形地址快取鍵碰撞之嚴重問題。
+  queryCachePrefix: "tainan-parcel-v3:",
+  imageCachePrefix: "tainan-image-parcel-v2:",
   sectionCachePrefix: "tainan-national-section-v1:",
-  addrGeoCachePrefix: "tainan-addrgeo-v2:",
-  addrAutoCachePrefix: "tainan-addrauto-v1:",
+  addrGeoCachePrefix: "tainan-addrgeo-v3:",
+  addrAutoCachePrefix: "tainan-addrauto-v2:",
   addrGeoCacheSeconds: 21600,
   addrGeoBatchMaxWords: 15,
   maxQueriesPerMinute: 80,
@@ -170,13 +170,13 @@ function handleAddressSearch_(parameters, callback) {
 
 function addrGeoCacheKey_(word) {
   var normalized = String(word || "").trim();
-  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, normalized);
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, normalized, Utilities.Charset.UTF_8);
   return CADASTRE_CONFIG.addrGeoCachePrefix + Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
 }
 
 function addrAutoCacheKey_(word) {
   var normalized = String(word || "").trim();
-  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, normalized);
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, normalized, Utilities.Charset.UTF_8);
   return CADASTRE_CONFIG.addrAutoCachePrefix + Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
 }
 
@@ -343,7 +343,7 @@ function handleAddressGeo_(parameters, callback) {
   if (cached) {
     try {
       var cachedResults = JSON.parse(cached);
-      if (Array.isArray(cachedResults) && cachedResults.length > 0) {
+      if (Array.isArray(cachedResults) && cachedResults.length > 0 && isPlausibleGeoMatch_(word, cachedResults)) {
         return output_({ ok: true, count: cachedResults.length, results: cachedResults, cached: true }, callback);
       }
     } catch (ignore) {
@@ -363,6 +363,30 @@ function handleAddressGeo_(parameters, callback) {
     return output_({ ok: false, error: "國土測繪門牌定位目前無法查詢（HTTP " + status + "）。" }, callback);
   }
   var results = parseAddressGeoXml_(response.getContentText());
+  if (results.length === 0 || !isPlausibleGeoMatch_(word, results)) {
+    // NLSC 偶發回傳上一筆殘留回應或空 XML：等待後重試原字串，再試「台↔臺」異體字
+    var retryWords = [{ w: word, delay: 180 }];
+    var altWord = swapTaiVariant_(word);
+    if (altWord && altWord !== word) retryWords.push({ w: altWord, delay: 120 });
+    for (var i = 0; i < retryWords.length; i += 1) {
+      Utilities.sleep(retryWords[i].delay);
+      try {
+        var retryReq = buildNlscQuerySearchRequest_(retryWords[i].w);
+        var retryResp = UrlFetchApp.fetch(retryReq.url, retryReq);
+        if (retryResp.getResponseCode() < 200 || retryResp.getResponseCode() >= 300) continue;
+        var retryParsed = parseAddressGeoXml_(retryResp.getContentText());
+        if (retryParsed.length > 0 && isPlausibleGeoMatch_(word, retryParsed)) {
+          results = retryParsed;
+          break;
+        }
+        if (results.length === 0 && retryParsed.length > 0) {
+          results = retryParsed;
+        }
+      } catch (ignore) {
+        // 單筆重試異常保留前次結果
+      }
+    }
+  }
   if (results.length > 0 && isPlausibleGeoMatch_(word, results)) {
     var serialized = JSON.stringify(results);
     if (serialized.length < 90000) {
@@ -489,7 +513,7 @@ function handleAddressGeoBatch_(parameters, callback) {
       if (altWord && altWord !== cand.word) candidates.push(altWord);
 
       for (var t = 0; t < candidates.length; t += 1) {
-        Utilities.sleep(80);
+        Utilities.sleep(150);
         try {
           var sReq = buildNlscQuerySearchRequest_(candidates[t]);
           var sResp = UrlFetchApp.fetch(sReq.url, sReq);
@@ -1154,13 +1178,13 @@ function validJsonpCallback_(value) {
 
 function parcelCacheKey_(query) {
   var source = [query.city, query.town, query.sectionCode, query.sectionName, query.parcelNo8].join("|");
-  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, source);
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, source, Utilities.Charset.UTF_8);
   return CADASTRE_CONFIG.queryCachePrefix + Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
 }
 
 function imageParcelCacheKey_(query) {
   var source = [query.city, query.townCode, query.town, query.sectionCode, query.sectionName, query.parcelNo8].join("|");
-  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, source);
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, source, Utilities.Charset.UTF_8);
   return CADASTRE_CONFIG.imageCachePrefix + Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
 }
 

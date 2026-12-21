@@ -1184,16 +1184,17 @@
         push(`${base}${num.parent}號`);
       }
     } else if (hasRoad) {
+      const acPrefix = county ? "" : "台南市";
       if (alley) {
         const idx = queryAddr.indexOf("弄");
-        if (idx !== -1) push(queryAddr.slice(0, idx + 1));
+        if (idx !== -1) push(acPrefix + queryAddr.slice(0, idx + 1));
       } else if (lane) {
         const idx = queryAddr.indexOf("巷");
-        if (idx !== -1) push(queryAddr.slice(0, idx + 1));
+        if (idx !== -1) push(acPrefix + queryAddr.slice(0, idx + 1));
       } else if (num && num.sub) {
-        push(queryAddr.replace(/(\d+)-(\d+)號$/, "$1號之$2"));
+        push(acPrefix + queryAddr.replace(/(\d+)-(\d+)號$/, "$1號之$2"));
       } else {
-        push(queryAddr);
+        push(acPrefix + queryAddr);
       }
     }
     return out.slice(0, 2);
@@ -1801,6 +1802,104 @@
     return Boolean(findBestDoorplateMatch(queryAddr, results, null));
   }
 
+  // 檢查候選中是否已包含「完整門牌號碼完全相符」之項目（區分「精確地址偏離>300m」與「僅命中遙遠子門牌如 57號之10」）
+  function hasExactFullDoorplateMatch(queryAddr, results) {
+    if (!Array.isArray(results) || results.length === 0) return false;
+    const { county, district } = extractCountyDistrict(queryAddr);
+    const targetCanonical = canonicalAddr(queryAddr);
+    const targetStreetNo = canonicalStreetLaneNo(queryAddr);
+    const targetVillage = extractVillage(queryAddr);
+    const targetStreet = extractStreetOrVillage(queryAddr);
+    const targetSection = extractSection(queryAddr);
+    const targetLane = extractLane(queryAddr);
+    const targetAlley = extractAlley(queryAddr);
+    const targetNum = extractDoorplateNumber(queryAddr);
+    if (!targetNum) return false;
+
+    for (const item of results) {
+      if (!Number.isFinite(item.x) || !Number.isFinite(item.y)) continue;
+      const itemAddr = cleanAddrStr(item.address);
+      if (county && !itemAddr.includes(county)) continue;
+      if (district && !itemAddr.includes(district)) continue;
+      if (targetStreet === "" && targetVillage) {
+        if (!itemAddr.includes(targetVillage)) continue;
+        if (/(?:路|街|大道)/.test(extractStreetOrVillage(itemAddr))) continue;
+      }
+      if (targetSection && extractSection(itemAddr) !== targetSection) continue;
+      const itemLane = extractLane(itemAddr);
+      if ((targetLane === "" && itemLane !== "") || (targetLane !== "" && itemLane !== targetLane)) continue;
+      const itemAlley = extractAlley(itemAddr);
+      if ((targetAlley === "" && itemAlley !== "") || (targetAlley !== "" && itemAlley !== targetAlley)) continue;
+
+      if (canonicalAddr(item.address) === targetCanonical || canonicalStreetLaneNo(item.address) === targetStreetNo) {
+        return true;
+      }
+      if (targetStreet && !itemAddr.includes(targetStreet)) continue;
+      const itemNum = extractDoorplateNumber(item.address);
+      if (itemNum && itemNum.full === targetNum.full) return true;
+    }
+    return false;
+  }
+
+  function mergeDoorplateResults(baseList, extraList) {
+    const out = [];
+    const seen = new Set();
+    for (const list of [baseList, extraList]) {
+      if (!Array.isArray(list)) continue;
+      for (const it of list) {
+        if (!it || !Number.isFinite(it.x) || !Number.isFinite(it.y)) continue;
+        const sig = `${it.address}|${it.x}|${it.y}`;
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        out.push(it);
+      }
+    }
+    return out.slice(0, 25);
+  }
+
+  // 當僅命中遙遠子門牌（>300m）時，透過 AutoComplete 檢查最多 3 個候選門牌以救回 300m 內之正確住戶／鄰近子門牌
+  async function rescueDoorplateByAutoComplete(queryAddr, expectedPt) {
+    const acQueries = buildAutoCompleteQueries(queryAddr);
+    const candidates = [];
+    const seenCand = new Set();
+    for (let i = 0; i < acQueries.length && candidates.length < 3; i++) {
+      if (i > 0) await new Promise(r => setTimeout(r, 180));
+      const acList = await gasJsonpDoorplateAutoComplete(acQueries[i], 8000);
+      for (const rawCand of acList) {
+        const addr = String(rawCand || "").trim();
+        if (!addr || seenCand.has(addr)) continue;
+        const hit = findBestDoorplateMatch(queryAddr, [{ address: addr, x: 120.3, y: 23.0 }], null);
+        if (hit) {
+          seenCand.add(addr);
+          candidates.push(addr);
+          if (candidates.length >= 3) break;
+        }
+      }
+    }
+
+    let collected = [];
+    for (let i = 0; i < candidates.length; i++) {
+      if (i > 0) await new Promise(r => setTimeout(r, 180));
+      const candAddr = candidates[i];
+      const tries = [candAddr];
+      if (/[０-９\d]+鄰/.test(candAddr)) {
+        tries.push(candAddr.replace(/[０-９\d]+鄰/g, ""));
+      }
+      for (const word of tries) {
+        const d = await gasJsonpDoorplateSingle(word, 10000);
+        if (hasNonEmptyDoorplateResults(d)) {
+          const trimmed = trimDoorplateResults(d.results);
+          collected = mergeDoorplateResults(collected, trimmed);
+          if (findBestDoorplateMatch(queryAddr, collected, expectedPt)) {
+            return collected;
+          }
+        }
+        await new Promise(r => setTimeout(r, 120));
+      }
+    }
+    return collected;
+  }
+
   async function geocodeDoorplateWithMeta(addr, expectedPt, opts = {}) {
     const queryAddr = normalizeDoorplateQueryKey(addr);
     if (!queryAddr) {
@@ -1808,15 +1907,38 @@
     }
     const cacheKey = toDoorplateCacheKey(queryAddr);
     const runMissSet = opts && opts.runMissSet ? opts.runMissSet : null;
+    const runRescueTriedSet = opts && opts.runRescueTriedSet ? opts.runRescueTriedSet : null;
 
-    // 1. 記憶體快取命中（仍完整執行 300m 電桿距離檢核）
+    const tryRescueIfParentMismatch = async (cachedResults) => {
+      if (!expectedPt || hasExactFullDoorplateMatch(queryAddr, cachedResults)) return null;
+      if (runRescueTriedSet && runRescueTriedSet.has(cacheKey)) return null;
+      if (runRescueTriedSet) runRescueTriedSet.add(cacheKey);
+      if (opts && typeof opts.beforeNetwork === "function") {
+        await opts.beforeNetwork();
+      }
+      const rescued = await rescueDoorplateByAutoComplete(queryAddr, expectedPt);
+      if (rescued.length > 0 && hasVerifiedDoorplateMatch(queryAddr, rescued)) {
+        const merged = mergeDoorplateResults(cachedResults, rescued);
+        doorplateCache.set(cacheKey, merged);
+        DoorplateGeoCache.set(cacheKey, merged);
+        return findBestDoorplateMatch(queryAddr, merged, expectedPt);
+      }
+      return null;
+    };
+
+    // 1. 記憶體快取命中（仍完整執行 300m 電桿距離檢核；若僅命中遙遠子門牌則啟動 AutoComplete 救援）
     if (doorplateCache.has(cacheKey)) {
       const cachedResults = doorplateCache.get(cacheKey);
-      const item = findBestDoorplateMatch(queryAddr, cachedResults, expectedPt);
+      let item = findBestDoorplateMatch(queryAddr, cachedResults, expectedPt);
+      let rescuedNet = false;
+      if (!item && expectedPt && !hasExactFullDoorplateMatch(queryAddr, cachedResults)) {
+        item = await tryRescueIfParentMismatch(cachedResults);
+        rescuedNet = true;
+      }
       return {
         geo: item ? { lat: item.y, lng: item.x, fullAddr: item.address || queryAddr } : null,
-        fromNetwork: false,
-        fromCache: true,
+        fromNetwork: rescuedNet,
+        fromCache: !rescuedNet,
         hadTransportError: false
       };
     }
@@ -1830,11 +1952,16 @@
     const idbResults = await DoorplateGeoCache.get(cacheKey);
     if (Array.isArray(idbResults) && idbResults.length > 0) {
       doorplateCache.set(cacheKey, idbResults);
-      const item = findBestDoorplateMatch(queryAddr, idbResults, expectedPt);
+      let item = findBestDoorplateMatch(queryAddr, idbResults, expectedPt);
+      let rescuedNet = false;
+      if (!item && expectedPt && !hasExactFullDoorplateMatch(queryAddr, idbResults)) {
+        item = await tryRescueIfParentMismatch(idbResults);
+        rescuedNet = true;
+      }
       return {
         geo: item ? { lat: item.y, lng: item.x, fullAddr: item.address || queryAddr } : null,
-        fromNetwork: false,
-        fromCache: true,
+        fromNetwork: rescuedNet,
+        fromCache: !rescuedNet,
         hadTransportError: false
       };
     }
@@ -1879,7 +2006,10 @@
     doorplateInFlight.set(cacheKey, reqPromise);
 
     const live = await reqPromise;
-    const item = findBestDoorplateMatch(queryAddr, live.results, expectedPt);
+    let item = findBestDoorplateMatch(queryAddr, live.results, expectedPt);
+    if (!item && expectedPt && live.results.length > 0 && !hasExactFullDoorplateMatch(queryAddr, live.results)) {
+      item = await tryRescueIfParentMismatch(live.results);
+    }
     return {
       geo: item ? { lat: item.y, lng: item.x, fullAddr: item.address || queryAddr } : null,
       fromNetwork: true,
@@ -3553,11 +3683,12 @@
     const tpcFunc = window.tpcCodeToLatLng;
     const strategy = document.querySelector('input[name="batchLocStrategy"]:checked')?.value || "smart";
 
-    // 溫和單線程自適應批次預熱 + 階段 C 保守三試驗證（避免觸發國土測繪靜默限流誤退電桿）
-    const CONCURRENCY = 3;
+    // 高精度穩打批次預熱 + 階段 C 保守雙線程三試驗證（以最高準確率優先，避免觸發國土測繪併發串台與限流）
+    const CONCURRENCY = 2;
     let nextIndex = 0;
     let poleApiUnavailable = false;
     const runMissSet = new Set();
+    const runRescueTriedSet = new Set();
     const prewarmedNetworkKeys = new Set();
     const idbWritePromises = [];
     let localCacheHits = 0;
@@ -3624,8 +3755,8 @@
         let batchDone = 0;
         let batchAbort = false;
         let batchConsecutiveErrors = 0;
-        let currentBatchSize = 8;
-        let currentPaceMs = 350;
+        let currentBatchSize = 5;
+        let currentPaceMs = 550;
         let cleanChunksStreak = 0;
 
         while (!batchAbort && cursor < uncachedEntries.length) {
@@ -3663,11 +3794,11 @@
             controls.progressFill.style.width = `${pct}%`;
             controls.progressText.textContent = `正在批次查詢門牌 (${batchDone}/${uncachedEntries.length} 處獨立門牌)...`;
 
-            if (chunk.length >= 4 && emptyInChunk >= Math.ceil(chunk.length * 0.5)) {
+            if (chunk.length >= 3 && emptyInChunk >= Math.ceil(chunk.length * 0.5)) {
               // 偵測到高空率疑似觸發國土測繪限流：縮批降速並冷卻 2.5s
               cleanChunksStreak = 0;
-              currentBatchSize = 5;
-              currentPaceMs = 750;
+              currentBatchSize = 3;
+              currentPaceMs = 900;
               if (cursor < uncachedEntries.length) {
                 await new Promise(res => setTimeout(res, 2500));
               }
@@ -3675,8 +3806,8 @@
               if (emptyInChunk <= 1) {
                 cleanChunksStreak++;
                 if (cleanChunksStreak >= 3) {
-                  currentBatchSize = 8;
-                  currentPaceMs = 350;
+                  currentBatchSize = 5;
+                  currentPaceMs = 550;
                 }
               }
               if (cursor < uncachedEntries.length) {
@@ -3731,7 +3862,7 @@
               controls.progressFill.style.width = `${pct}%`;
               controls.progressText.textContent = `正在補查未命中門牌 (${retryDone}/${batchEmptyRetryEntries.length} 處)...`;
               if (retryCursor < batchEmptyRetryEntries.length) {
-                await new Promise(res => setTimeout(res, 600));
+                await new Promise(res => setTimeout(res, 750));
               }
             } else {
               retryErrors++;
@@ -3767,7 +3898,7 @@
         } else {
           consecutiveNetErrors = 0;
         }
-        await new Promise(res => setTimeout(res, 200));
+        await new Promise(res => setTimeout(res, 300));
       }
     };
 
@@ -3817,7 +3948,7 @@
           } else if (r.addr) {
             // 無圖號座標保底依門牌定位
             const dpKey = toDoorplateCacheKey(normalizeDoorplateQueryKey(r.addr));
-            const meta = await geocodeDoorplateWithMeta(r.addr, null, { runMissSet, beforeNetwork });
+            const meta = await geocodeDoorplateWithMeta(r.addr, null, { runMissSet, runRescueTriedSet, beforeNetwork });
             const geo = meta.geo;
             if (geo && Number.isFinite(geo.lat) && Number.isFinite(geo.lng)) {
               r.lat = geo.lat;
@@ -3853,7 +3984,7 @@
             }
 
             const dpKey = toDoorplateCacheKey(normalizeDoorplateQueryKey(r.addr));
-            const meta = await geocodeDoorplateWithMeta(r.addr, expectedPt, { runMissSet, beforeNetwork });
+            const meta = await geocodeDoorplateWithMeta(r.addr, expectedPt, { runMissSet, runRescueTriedSet, beforeNetwork });
             const geo = meta.geo;
             if (geo && Number.isFinite(geo.lat) && Number.isFinite(geo.lng)) {
               r.lat = geo.lat;
