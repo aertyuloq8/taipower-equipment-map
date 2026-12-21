@@ -1172,14 +1172,20 @@
     return out;
   }
 
-  // 持久層門牌快取（獨立 IndexedDB，僅快取有效結果、絕不寫入查無/錯誤）
+  // 持久層門牌快取（v2 獨立 IndexedDB：強制保留 3 碼郵遞區號查詢＋驗證路名相符才快取；自動刪除舊版 v1）
   const DoorplateGeoCache = (() => {
-    const DB_NAME = "taipower_doorplate_cache_v1";
+    const DB_NAME = "taipower_doorplate_cache_v2";
     const DB_VERSION = 1;
     const STORE = "doorplates";
     const TTL_MS = 90 * 24 * 60 * 60 * 1000;
     const MAX_ENTRIES = 20000;
     let dbPromise = null;
+
+    try {
+      if (typeof indexedDB !== "undefined" && indexedDB && typeof indexedDB.deleteDatabase === "function") {
+        indexedDB.deleteDatabase("taipower_doorplate_cache_v1");
+      }
+    } catch {}
 
     function open() {
       if (dbPromise) return dbPromise;
@@ -1348,11 +1354,26 @@
     return str;
   }
 
+  // 臺南市 37 區 3 碼郵遞區號對照表（實證國土測繪 QuerySearch 缺乏 3 碼郵遞區號時易命中錯誤路名索引）
+  const TAINAN_DISTRICT_ZIP = {
+    "中西區": "700", "東區": "701", "南區": "702", "北區": "704", "安平區": "708", "安南區": "709",
+    "永康區": "710", "歸仁區": "711", "新化區": "712", "左鎮區": "713", "玉井區": "714", "楠西區": "715",
+    "南化區": "716", "仁德區": "717", "關廟區": "718", "龍崎區": "719", "官田區": "720", "麻豆區": "721",
+    "佳里區": "722", "西港區": "723", "七股區": "724", "將軍區": "725", "學甲區": "726", "北門區": "727",
+    "新營區": "730", "後壁區": "731", "白河區": "732", "東山區": "733", "六甲區": "734", "下營區": "735",
+    "柳營區": "736", "鹽水區": "737", "善化區": "741", "大內區": "742", "山上區": "743", "新市區": "744",
+    "安定區": "745"
+  };
+
   function normalizeDoorplateQueryKey(addr) {
     let s = cleanAddrStr(addr);
     if (!s) return "";
-    // 1. 去除開頭 3~6 碼郵遞區號（例如 712台南市... -> 台南市...）
-    s = s.replace(/^\d{3,6}(?=[\u4e00-\u9fff])/, "");
+    // 1. 擷取並暫存開頭 3 碼郵遞區號（支援 3~6 碼格式，後續統一補回 3 碼以確保國土測繪查詢精準）
+    const mZip = s.match(/^(\d{3})\d{0,3}(?=[\u4e00-\u9fff])/);
+    let zip3 = mZip ? mZip[1] : "";
+    if (mZip) {
+      s = s.slice(mZip[0].length);
+    }
     // 2. 含「號」標準門牌：保留到「號」及緊接其後的子門牌（如 47號之1 / 47-1號 / 47之1號），
     //    排除樓層/室別/公用附記（如 60號一樓 / 60號3F / 60號B1 / 60號之12樓 / 60號公用）
     const mNo = s.match(/^(.*?\d+(?:[-－之]\d+)?號)(?:([-－之]\d+)(?![\d樓層Ff室]))?/);
@@ -1363,11 +1384,19 @@
     } else {
       s = s.replace(/(?:地下[一二三四五六七八九十\d]*[樓層]?|[Bb]\d+|[一二三四五六七八九十\d]+(?:[-－至到、][一二三四五六七八九十\d]+)?[樓層Ff]|頂樓|夾層|騎樓|公用|公設|電梯|梯間).*$/g, "");
     }
-    return s.trim();
+    s = s.trim();
+    if (!s) return "";
+    // 3. 臺南市各區強制校正為正確 3 碼郵遞區號；其他縣市保留原始 3 碼郵遞區號
+    const { county, district } = extractCountyDistrict(s);
+    if ((!county || county === "台南市") && district && TAINAN_DISTRICT_ZIP[district]) {
+      zip3 = TAINAN_DISTRICT_ZIP[district];
+    }
+    return (zip3 ? zip3 + s : s).trim();
   }
 
   function toDoorplateCacheKey(queryAddr) {
     let k = String(queryAddr || "");
+    k = k.replace(/^\d{3,6}(?=[\u4e00-\u9fff])/, "");
     k = k.replace(/(\d+)號[-－之](\d+)$/, "$1-$2號");
     k = k.replace(/(\d+)[-－之](\d+)號$/, "$1-$2號");
     return k;
@@ -1564,6 +1593,12 @@
     return null;
   }
 
+  // 寫入快取前必須先確認回傳候選中確實有路名與門牌相符項目（絕不把錯路垃圾結果寫入快取）
+  function hasVerifiedDoorplateMatch(queryAddr, results) {
+    if (!Array.isArray(results) || results.length === 0) return false;
+    return Boolean(findBestDoorplateMatch(queryAddr, results, null));
+  }
+
   async function geocodeDoorplateWithMeta(addr, expectedPt, opts = {}) {
     const queryAddr = normalizeDoorplateQueryKey(addr);
     if (!queryAddr) {
@@ -1624,11 +1659,11 @@
         const trimmed = (data && (data.ok || Array.isArray(data.results)))
           ? trimDoorplateResults(data.results)
           : [];
-        if (trimmed.length > 0) {
+        if (trimmed.length > 0 && hasVerifiedDoorplateMatch(queryAddr, trimmed)) {
           doorplateCache.set(cacheKey, trimmed);
           DoorplateGeoCache.set(cacheKey, trimmed);
         } else if (!hadTransportError && runMissSet) {
-          // 僅於「確定回應無結果」時加入本輪 miss 集合；絕不寫入持久快取
+          // 僅於「確定回應無符合門牌」時加入本輪 miss 集合；絕不寫入持久快取
           runMissSet.add(cacheKey);
         }
         return { results: trimmed, hadTransportError };
@@ -3411,12 +3446,12 @@
             for (const entry of chunk) {
               const item = resp.items[entry.queryAddr];
               const trimmed = (item && Array.isArray(item.results)) ? trimDoorplateResults(item.results) : [];
-              if (trimmed.length > 0) {
+              if (trimmed.length > 0 && hasVerifiedDoorplateMatch(entry.queryAddr, trimmed)) {
                 doorplateCache.set(entry.cacheKey, trimmed);
                 idbWritePromises.push(DoorplateGeoCache.set(entry.cacheKey, trimmed));
                 prewarmedNetworkKeys.add(entry.cacheKey);
               } else {
-                // 絕不於批次階段將空結果記入 runMissSet（防止國土測繪靜默限流誤退電桿）
+                // 絕不於批次階段將空結果或錯路結果記入快取／runMissSet
                 emptyInChunk++;
                 enqueueRetry(entry);
               }
@@ -3478,7 +3513,7 @@
               for (const entry of chunk) {
                 const item = resp.items[entry.queryAddr];
                 const trimmed = (item && Array.isArray(item.results)) ? trimDoorplateResults(item.results) : [];
-                if (trimmed.length > 0) {
+                if (trimmed.length > 0 && hasVerifiedDoorplateMatch(entry.queryAddr, trimmed)) {
                   doorplateCache.set(entry.cacheKey, trimmed);
                   idbWritePromises.push(DoorplateGeoCache.set(entry.cacheKey, trimmed));
                   prewarmedNetworkKeys.add(entry.cacheKey);
@@ -9199,6 +9234,18 @@
       const file = e.target.files && e.target.files[0];
       if (file) restoreBatchJson(file);
       e.target.value = "";
+    });
+
+    // 手動清除本機門牌定位快取（不影響照片與清單）
+    const clearDpCacheBtn = document.getElementById("batchClearDoorplateCacheBtn");
+    clearDpCacheBtn?.addEventListener("click", async () => {
+      const prevCount = await DoorplateGeoCache.count();
+      doorplateCache.clear();
+      doorplateInFlight.clear();
+      await DoorplateGeoCache.clear();
+      showToast(prevCount > 0
+        ? `🧹 已清除 ${prevCount} 筆本機門牌定位快取，下次解析將重新查詢`
+        : "🧹 本機門牌定位快取目前為空");
     });
 
     // 拍照狀態快速篩選膠囊
