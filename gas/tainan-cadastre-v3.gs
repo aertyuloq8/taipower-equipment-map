@@ -30,7 +30,8 @@ var CADASTRE_CONFIG = {
   queryCachePrefix: "tainan-parcel-v2:",
   imageCachePrefix: "tainan-image-parcel-v1:",
   sectionCachePrefix: "tainan-national-section-v1:",
-  addrGeoCachePrefix: "tainan-addrgeo-v1:",
+  addrGeoCachePrefix: "tainan-addrgeo-v2:",
+  addrAutoCachePrefix: "tainan-addrauto-v1:",
   addrGeoCacheSeconds: 21600,
   addrGeoBatchMaxWords: 15,
   maxQueriesPerMinute: 80,
@@ -114,6 +115,19 @@ function handleAddressSearch_(parameters, callback) {
   if (!word) {
     return output_({ ok: false, error: "缺少 word 參數。" }, callback);
   }
+  var cache = CacheService.getScriptCache();
+  var cacheKey = addrAutoCacheKey_(word);
+  var cached = cache.get(cacheKey);
+  if (cached) {
+    try {
+      var cachedMatches = JSON.parse(cached);
+      if (Array.isArray(cachedMatches) && cachedMatches.length > 0) {
+        return output_({ ok: true, count: cachedMatches.length, results: cachedMatches, cached: true }, callback);
+      }
+    } catch (ignore) {
+      // 快取無法解析時重新查詢
+    }
+  }
   var url =
     "https://api.nlsc.gov.tw/MapSearch/ContentSearch?word=" +
     encodeURIComponent(word) +
@@ -145,6 +159,12 @@ function handleAddressSearch_(parameters, callback) {
     var text = String(match[1] || "").trim();
     if (text) matches.push(text);
   }
+  if (matches.length > 0) {
+    var serialized = JSON.stringify(matches);
+    if (serialized.length < 90000) {
+      cache.put(cacheKey, serialized, CADASTRE_CONFIG.addrGeoCacheSeconds);
+    }
+  }
   return output_({ ok: true, count: matches.length, results: matches }, callback);
 }
 
@@ -152,6 +172,65 @@ function addrGeoCacheKey_(word) {
   var normalized = String(word || "").trim();
   var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, normalized);
   return CADASTRE_CONFIG.addrGeoCachePrefix + Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
+}
+
+function addrAutoCacheKey_(word) {
+  var normalized = String(word || "").trim();
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, normalized);
+  return CADASTRE_CONFIG.addrAutoCachePrefix + Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, "");
+}
+
+function normalizeForPlausibleCheck_(s) {
+  var raw = String(s || "");
+  var out = "";
+  for (var i = 0; i < raw.length; i += 1) {
+    var code = raw.charCodeAt(i);
+    if (code >= 0xFF10 && code <= 0xFF19) {
+      out += String.fromCharCode(code - 0xFEE0);
+    } else if (code === 0xFF0D || code === 0x2013 || code === 0x2014 || code === 0x2212) {
+      out += "-";
+    } else {
+      out += raw.charAt(i);
+    }
+  }
+  return out.replace(/臺/g, "台").replace(/[()\[\]（）\s]+/g, "");
+}
+
+/**
+ * 輕量級合理性檢核（防止 NLSC 併發錯位回應污染 6 小時共用快取）。
+ * 只要至少一筆候選與查詢行政區相符（若有），且符合主門牌母號或路名/里名關鍵字，即視為合理。
+ */
+function isPlausibleGeoMatch_(word, results) {
+  if (!Array.isArray(results) || results.length === 0) return false;
+  var normW = normalizeForPlausibleCheck_(word).replace(/^\d{3,6}(?=[\u4e00-\u9fff])/, "");
+  var distMatch = normW.match(/市([\u4e00-\u9fff]{1,3}?區)/) || normW.match(/縣([\u4e00-\u9fff]{1,3}?[鄉鎮市])/);
+  var wantDist = distMatch ? distMatch[1] : "";
+  var numClean = normW.replace(/\d+鄰/g, "");
+  var numMatch = numClean.match(/(\d+)(?:號|[-之]\d+)/);
+  var wantNum = numMatch ? numMatch[1] : "";
+  var kwMatch = normW.match(/([\u4e00-\u9fff]{2,}(?:路|街|大道|里))/);
+  var wantKw = kwMatch ? kwMatch[1].replace(/^.*?[區鄉鎮市]/, "") : "";
+  if (!wantDist && !wantNum) return true;
+  for (var i = 0; i < results.length; i += 1) {
+    var cand = normalizeForPlausibleCheck_(results[i] && results[i].address);
+    if (!cand) continue;
+    if (wantDist && cand.indexOf(wantDist) === -1) continue;
+    if (wantNum) {
+      var candClean = cand.replace(/\d+鄰/g, "");
+      var candNumMatch = candClean.match(/(\d+)(?:號|[-之]\d+)/g);
+      var numHit = false;
+      if (candNumMatch) {
+        for (var j = 0; j < candNumMatch.length; j += 1) {
+          var pm = candNumMatch[j].match(/^(\d+)/);
+          if (pm && pm[1] === wantNum) { numHit = true; break; }
+        }
+      }
+      if (numHit) return true;
+    }
+    if (wantKw && cand.indexOf(wantKw) !== -1) return true;
+    if (!wantNum && !wantKw && wantDist) return true;
+  }
+  return false;
 }
 
 function buildNlscQuerySearchRequest_(word) {
@@ -180,7 +259,7 @@ function parseAddressGeoXml_(xml) {
   if (!xml) return results;
   var itemRe = /<ITEM>([\s\S]*?)<\/ITEM>/g;
   var itemMatch;
-  while ((itemMatch = itemRe.exec(xml)) && results.length < 12) {
+  while ((itemMatch = itemRe.exec(xml)) && results.length < 25) {
     var block = itemMatch[1];
     var contentMatch = block.match(/<CONTENT>([^<]*)<\/CONTENT>/);
     var locationMatch = block.match(/<LOCATION>([^<]*)<\/LOCATION>/);
@@ -284,7 +363,7 @@ function handleAddressGeo_(parameters, callback) {
     return output_({ ok: false, error: "國土測繪門牌定位目前無法查詢（HTTP " + status + "）。" }, callback);
   }
   var results = parseAddressGeoXml_(response.getContentText());
-  if (results.length > 0) {
+  if (results.length > 0 && isPlausibleGeoMatch_(word, results)) {
     var serialized = JSON.stringify(results);
     if (serialized.length < 90000) {
       cache.put(cacheKey, serialized, CADASTRE_CONFIG.addrGeoCacheSeconds);
@@ -299,8 +378,10 @@ function handleAddressGeo_(parameters, callback) {
  * 流程：
  *   1. CacheService.getAll() 一次撈取共用快取（6 小時 TTL，跨同仁共享）。
  *   2. UrlFetchApp.fetchAll() 並行查詢未命中地址（單筆失敗不影響同批）。
- *   3. 針對 HTTP 200 但空結果且含「台/臺」之地址，自動平行重試 1 次異體字。
- *   4. CacheService.putAll() 僅寫入有效結果（results.length > 0，絕不負向快取）。
+ *   3. 偵測 NLSC 併發跨筆錯位回應（相同非空 XML 指紋）與不合理結果，絕不寫入快取。
+ *   4. 對異常/空值/跨位/不合理項目改用逐筆循序查詢（sleep 80ms，徹底避開 NLSC 併發競態），
+ *      若仍失敗則再試 1 次「台↔臺」異體字。
+ *   5. CacheService.putAll() 僅寫入通過合理性檢核之結果。
  */
 function handleAddressGeoBatch_(parameters, callback) {
   var words = parseBatchAddressWords_(parameters.words);
@@ -328,7 +409,7 @@ function handleAddressGeoBatch_(parameters, callback) {
     if (hitRaw) {
       try {
         var hitResults = JSON.parse(hitRaw);
-        if (Array.isArray(hitResults) && hitResults.length > 0) {
+        if (Array.isArray(hitResults) && hitResults.length > 0 && isPlausibleGeoMatch_(word, hitResults)) {
           items[word] = { ok: true, results: hitResults, cached: true };
           cacheHits += 1;
           continue;
@@ -341,56 +422,99 @@ function handleAddressGeoBatch_(parameters, callback) {
   }
 
   var toCache = {};
-  var retryCandidates = [];
+  var seqRetryList = [];
 
   if (misses.length > 0) {
     var reqs = misses.map(function (m) { return buildNlscQuerySearchRequest_(m.word); });
     var responses = fetchNlscBatchRequests_(reqs);
+    var xmlSeen = {};
 
     for (var j = 0; j < misses.length; j += 1) {
       var miss = misses[j];
       var resp = responses[j];
       if (!resp) {
         items[miss.word] = { ok: false, results: [] };
+        seqRetryList.push(miss);
         continue;
       }
       var status = resp.getResponseCode();
       if (status < 200 || status >= 300) {
         items[miss.word] = { ok: false, results: [] };
+        seqRetryList.push(miss);
         continue;
       }
-      var parsed = parseAddressGeoXml_(resp.getContentText());
-      if (parsed.length > 0) {
+      var rawXml = resp.getContentText() || "";
+      var parsed = parseAddressGeoXml_(rawXml);
+      if (parsed.length === 0) {
+        items[miss.word] = { ok: true, results: [] };
+        seqRetryList.push(miss);
+        continue;
+      }
+      // 偵測併發錯位：不同查詢卻收到一模一樣的非空 XML
+      var xmlSig = rawXml.length + ":" + rawXml.slice(0, 240);
+      if (xmlSeen[xmlSig] !== undefined) {
+        var prevMiss = xmlSeen[xmlSig];
+        if (prevMiss && prevMiss !== "__FLAGGED__") {
+          delete toCache[prevMiss.key];
+          seqRetryList.push(prevMiss);
+          xmlSeen[xmlSig] = "__FLAGGED__";
+        }
+        items[miss.word] = { ok: true, results: [] };
+        seqRetryList.push(miss);
+        continue;
+      }
+      xmlSeen[xmlSig] = miss;
+
+      if (isPlausibleGeoMatch_(miss.word, parsed)) {
         items[miss.word] = { ok: true, results: parsed };
         var ser = JSON.stringify(parsed);
         if (ser.length < 90000) toCache[miss.key] = ser;
       } else {
-        items[miss.word] = { ok: true, results: [] };
-        var altWord = swapTaiVariant_(miss.word);
-        if (altWord) {
-          retryCandidates.push({ word: miss.word, key: miss.key, altWord: altWord });
-        }
+        items[miss.word] = { ok: true, results: parsed };
+        seqRetryList.push(miss);
       }
     }
   }
 
-  // 對 HTTP 200 空結果且含「台/臺」者，合併進行 1 輪平行異體字重試
-  if (retryCandidates.length > 0) {
-    Utilities.sleep(250);
-    var retryReqs = retryCandidates.map(function (c) { return buildNlscQuerySearchRequest_(c.altWord); });
-    var retryResps = fetchNlscBatchRequests_(retryReqs);
+  // 對異常/空值/跨位/不合理項目改用逐筆循序重試，徹底避開 NLSC 併發競態
+  if (seqRetryList.length > 0) {
+    var retrySeen = {};
+    for (var r = 0; r < seqRetryList.length; r += 1) {
+      var cand = seqRetryList[r];
+      if (!cand || retrySeen[cand.word]) continue;
+      retrySeen[cand.word] = true;
+      var bestResults = null;
+      var candidates = [cand.word];
+      var altWord = swapTaiVariant_(cand.word);
+      if (altWord && altWord !== cand.word) candidates.push(altWord);
 
-    for (var r = 0; r < retryCandidates.length; r += 1) {
-      var cand = retryCandidates[r];
-      var rResp = retryResps[r];
-      if (!rResp) continue;
-      var rStatus = rResp.getResponseCode();
-      if (rStatus < 200 || rStatus >= 300) continue;
-      var rParsed = parseAddressGeoXml_(rResp.getContentText());
-      if (rParsed.length > 0) {
-        items[cand.word] = { ok: true, results: rParsed };
-        var rSer = JSON.stringify(rParsed);
-        if (rSer.length < 90000) toCache[cand.key] = rSer;
+      for (var t = 0; t < candidates.length; t += 1) {
+        Utilities.sleep(80);
+        try {
+          var sReq = buildNlscQuerySearchRequest_(candidates[t]);
+          var sResp = UrlFetchApp.fetch(sReq.url, sReq);
+          if (sResp.getResponseCode() < 200 || sResp.getResponseCode() >= 300) continue;
+          var sParsed = parseAddressGeoXml_(sResp.getContentText());
+          if (sParsed.length > 0 && isPlausibleGeoMatch_(cand.word, sParsed)) {
+            bestResults = sParsed;
+            break;
+          }
+          if (!bestResults && sParsed.length > 0) {
+            bestResults = sParsed;
+          }
+        } catch (ignore) {
+          // 單筆重試異常不影響其他筆
+        }
+      }
+
+      if (bestResults && bestResults.length > 0) {
+        items[cand.word] = { ok: true, results: bestResults };
+        if (isPlausibleGeoMatch_(cand.word, bestResults)) {
+          var rSer = JSON.stringify(bestResults);
+          if (rSer.length < 90000) toCache[cand.key] = rSer;
+        }
+      } else {
+        items[cand.word] = { ok: true, results: [] };
       }
     }
   }

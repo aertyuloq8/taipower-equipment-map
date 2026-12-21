@@ -1001,16 +1001,22 @@
     });
   }
 
-  // 判定是否為「地號」（例如：永就段911號、新化段太子廟小段2334號、唪口段1532號）
+  // 判定是否為「地號」或無門牌林班地（例如：永就段911號、新化段太子廟小段2334號、中山路歸仁北段1426之96號、玉井事業區第106林班）
   function isLandParcelAddress(addr) {
     if (!addr) return false;
     const s = String(addr).normalize("NFKC").trim();
+    if (/(?:林班|事業區)/.test(s)) return true;
     // 含有「段」、「小段」或「地號」，且「沒有」路、街、大道
     if (/(?:段|小段|地號)/.test(s)) {
       if (!/(?:路|街|大道)/.test(s)) return true;
     }
     // 含有縣市區後直接接地段號（無一般路名）
     if (!/(?:路|街|巷|弄|大道)/.test(s) && /(?:段|小段)/.test(s)) {
+      return true;
+    }
+    // 混合路名＋非數字段名（僅檢查「號」之前，避免誤傷「號一樓左半段」「號前半段」等附記）
+    const beforeNo = s.includes("號") ? s.slice(0, s.indexOf("號")) : s;
+    if (/[^一二三四五六七八九十\d第]段(?![路街巷弄])/.test(beforeNo)) {
       return true;
     }
     return false;
@@ -1127,6 +1133,82 @@
     return Boolean(data && (data.ok || Array.isArray(data.results)));
   }
 
+  function gasJsonpDoorplateAutoComplete(word, timeoutMs = 8000) {
+    return new Promise((resolve) => {
+      const gasBase = String(window.CADASTRE_GAS_URL || "").trim();
+      if (!gasBase || !word) return resolve([]);
+      const cb = `__bm_gasa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const script = document.createElement("script");
+      const timer = setTimeout(() => { cleanup(); resolve([]); }, timeoutMs);
+      const cleanup = () => {
+        try { delete window[cb]; } catch (e) {}
+        if (script.parentNode) script.remove();
+        clearTimeout(timer);
+      };
+      window[cb] = (data) => {
+        cleanup();
+        if (data && data.ok !== false && Array.isArray(data.results)) {
+          resolve(data.results.map(String).filter(Boolean));
+        } else {
+          resolve([]);
+        }
+      };
+      script.onerror = () => { cleanup(); resolve([]); };
+      const usp = new URLSearchParams({ action: "addr", word, callback: cb });
+      script.src = gasBase + "?" + usp.toString();
+      document.head.appendChild(script);
+    });
+  }
+
+  function buildAutoCompleteQueries(queryAddr) {
+    const out = [];
+    const push = (w) => {
+      const s = String(w || "").trim();
+      if (s && !out.includes(s)) out.push(s);
+    };
+    const { county, district } = extractCountyDistrict(queryAddr);
+    const village = extractVillage(queryAddr);
+    const street = extractStreetOrVillage(queryAddr);
+    const lane = extractLane(queryAddr);
+    const alley = extractAlley(queryAddr);
+    const num = extractDoorplateNumber(queryAddr);
+    const hasRoad = /(?:路|街|大道)/.test(street);
+
+    if (!hasRoad && (village || street) && num) {
+      const hamlet = street || village.replace(/里$/, "");
+      const base = (county || "台南市") + district + hamlet;
+      if (num.sub) {
+        push(`${base}${num.parent}之${num.sub}`);
+        push(`${base}${num.parent}號之${num.sub}`);
+      } else {
+        push(`${base}${num.parent}號`);
+      }
+    } else if (hasRoad) {
+      if (alley) {
+        const idx = queryAddr.indexOf("弄");
+        if (idx !== -1) push(queryAddr.slice(0, idx + 1));
+      } else if (lane) {
+        const idx = queryAddr.indexOf("巷");
+        if (idx !== -1) push(queryAddr.slice(0, idx + 1));
+      } else if (num && num.sub) {
+        push(queryAddr.replace(/(\d+)-(\d+)號$/, "$1號之$2"));
+      } else {
+        push(queryAddr);
+      }
+    }
+    return out.slice(0, 2);
+  }
+
+  function pickBestAutoCompleteCandidate(queryAddr, acList) {
+    if (!Array.isArray(acList) || acList.length === 0) return "";
+    const pseudoItems = acList
+      .map(addr => String(addr || "").trim())
+      .filter(Boolean)
+      .map(address => ({ address, x: 120.3, y: 23.0 }));
+    const matched = findBestDoorplateMatch(queryAddr, pseudoItems, null);
+    return matched ? matched.address : "";
+  }
+
   async function gasJsonpDoorplate(queryAddr, rawAddr = "") {
     const isVerifiedHit = (d) =>
       hasNonEmptyDoorplateResults(d) && hasVerifiedDoorplateMatch(queryAddr, d.results);
@@ -1145,11 +1227,16 @@
     } else if (queryAddr.includes("臺")) {
       pushVariant(queryAddr.replace(/臺/g, "台"));
     }
-    // 第 3 順位：原始地址（含樓層/郵遞區號）→ 3 碼郵遞區號 → 加「1樓」
+    // 第 3 順位：優先確保 3 碼郵遞區號變體一定進入前 3 次嘗試（無縣市者優先補「台南市」）
+    const { county } = extractCountyDistrict(queryAddr);
+    const zipVariant = buildZipDoorplateQuery(queryAddr);
+    if (!county) {
+      pushVariant("台南市" + queryAddr);
+    }
+    if (zipVariant) pushVariant(zipVariant);
+    // 後備順位（若前 3 順位不足時補入）
     const cleanRaw = rawAddr ? cleanAddrStr(rawAddr) : "";
     if (cleanRaw && cleanRaw.includes("號")) pushVariant(cleanRaw);
-    const zipVariant = buildZipDoorplateQuery(queryAddr);
-    if (zipVariant) pushVariant(zipVariant);
     if (queryAddr.includes("號")) pushVariant(queryAddr + "1樓");
 
     const tries = variants.slice(0, 3);
@@ -1165,6 +1252,32 @@
       }
       if (d) lastData = d;
     }
+
+    // 第 2 階段救援：前 3 次 QuerySearch 皆未命中時，以國土測繪 AutoComplete（action=addr）
+    // 反查官方正式索引門牌字串，再回查 QuerySearch（並自動嘗試去「鄰」字串以繞開 NLSC 鄰別偏差）
+    const acQueries = buildAutoCompleteQueries(queryAddr);
+    for (let i = 0; i < acQueries.length; i++) {
+      if (i > 0) await new Promise(r => setTimeout(r, 200));
+      const acList = await gasJsonpDoorplateAutoComplete(acQueries[i], 8000);
+      const officialAddr = pickBestAutoCompleteCandidate(queryAddr, acList);
+      if (officialAddr) {
+        const d1 = await gasJsonpDoorplateSingle(officialAddr, 10000);
+        if (isVerifiedHit(d1)) {
+          return { data: d1, hadTransportError: false };
+        }
+        if (d1) lastData = d1;
+        if (/[０-９\d]+鄰/.test(officialAddr)) {
+          const noLin = officialAddr.replace(/[０-９\d]+鄰/g, "");
+          const d2 = await gasJsonpDoorplateSingle(noLin, 10000);
+          if (isVerifiedHit(d2)) {
+            return { data: d2, hadTransportError: false };
+          }
+          if (d2) lastData = d2;
+        }
+        break;
+      }
+    }
+
     return { data: lastData, hadTransportError: !isValidDoorplateResponse(lastData) };
   }
 
@@ -1176,7 +1289,7 @@
   function trimDoorplateResults(results) {
     if (!Array.isArray(results)) return [];
     const out = [];
-    for (let i = 0; i < results.length && out.length < 12; i++) {
+    for (let i = 0; i < results.length && out.length < 25; i++) {
       const it = results[i];
       const x = it && it.x !== null && it.x !== "" ? Number(it.x) : NaN;
       const y = it && it.y !== null && it.y !== "" ? Number(it.y) : NaN;
@@ -1187,9 +1300,9 @@
     return out;
   }
 
-  // 持久層門牌快取（v2 獨立 IndexedDB：強制保留 3 碼郵遞區號查詢＋驗證路名相符才快取；自動刪除舊版 v1）
+  // 持久層門牌快取（v3 獨立 IndexedDB：修正左鎮/新市解析、里別相容檢查與 PUA 造字；自動刪除舊版 v1/v2）
   const DoorplateGeoCache = (() => {
-    const DB_NAME = "taipower_doorplate_cache_v2";
+    const DB_NAME = "taipower_doorplate_cache_v3";
     const DB_VERSION = 1;
     const STORE = "doorplates";
     const TTL_MS = 90 * 24 * 60 * 60 * 1000;
@@ -1199,6 +1312,7 @@
     try {
       if (typeof indexedDB !== "undefined" && indexedDB && typeof indexedDB.deleteDatabase === "function") {
         indexedDB.deleteDatabase("taipower_doorplate_cache_v1");
+        indexedDB.deleteDatabase("taipower_doorplate_cache_v2");
       }
     } catch {}
 
@@ -1361,6 +1475,9 @@
 
   function cleanAddrStr(s) {
     let str = String(s || "").normalize("NFKC")
+      .replace(/\uf310/g, "廍")
+      .replace(/\uf461|𦰡/g, "那")
+      .replace(/\uf46d/g, "刣")
       .replace(/[–—−]/g, "-")
       .replace(/[台臺]/g, "台")
       .replace(/[腳脚]/g, "腳")
@@ -1376,6 +1493,17 @@
     for (const [re, rep] of cityAbbrList) {
       str = str.replace(re, rep);
     }
+
+    // 修正倒裝區名＋縣市（例如「新化區台南市山腳里…」→「台南市新化區山腳里…」）
+    str = str.replace(/^([\u4e00-\u9fff]{1,3}區)(台南市)/, "$2$1");
+    // 修正重複「台南」（例如「台南市台南安定區…」→「台南市安定區…」、「台南市永康區台南中正路…」→「台南市永康區中正路…」）
+    str = str.replace(/^台南市台南(?=[\u4e00-\u9fff]{1,3}區)/, "台南市");
+    str = str.replace(/^(台南市[\u4e00-\u9fff]{1,3}區)台南(?![市區])/, "$1");
+    // 修正台南市 2 字區名漏寫「區」（僅限緊接路／街／巷／弄／里／大道，不動「學甲寮段」「歸仁南段」「北安路」）
+    str = str.replace(
+      /^台南市(中西|安平|安南|永康|歸仁|新化|左鎮|玉井|楠西|南化|仁德|關廟|龍崎|官田|麻豆|佳里|西港|七股|將軍|學甲|北門|新營|後壁|白河|東山|六甲|下營|柳營|鹽水|善化|大內|山上|新市|安定)(?!區|寮段|段|南段|北段|東段|西段)(?=[\u4e00-\u9fff]+(?:路|街|巷|弄|里|大道))/,
+      "台南市$1區"
+    );
 
     // 支援「第1段 / 第一段」去除「第」字
     str = str.replace(/第([一二三四五六七八九十\d]+)段/g, "$1段");
@@ -1444,11 +1572,18 @@
     getBatchApiSupported: () => gasBatchApiSupported,
     normalizeDoorplateQueryKey,
     buildZipDoorplateQuery,
-    toDoorplateCacheKey
+    toDoorplateCacheKey,
+    cleanAddrStr,
+    extractCountyDistrict,
+    extractVillage,
+    extractStreetOrVillage,
+    isLandParcelAddress,
+    findBestDoorplateMatch,
+    hasVerifiedDoorplateMatch
   };
 
   function extractCountyDistrict(addr) {
-    const norm = cleanAddrStr(addr);
+    const norm = cleanAddrStr(addr).replace(/^\d{3,6}(?=[\u4e00-\u9fff])/, "");
     let county = "";
     let district = "";
 
@@ -1456,19 +1591,37 @@
     if (cm) {
       county = cm[1];
       const rest = norm.slice(cm.index + cm[1].length);
-      const dm = rest.match(/^([^市縣]+?[區鄉鎮市])/);
-      if (dm) district = dm[1];
+      if (county.endsWith("市")) {
+        const dm = rest.match(/^([\u4e00-\u9fff]{1,3}?區)/);
+        if (dm) district = dm[1];
+      } else {
+        const dm = rest.match(/^([\u4e00-\u9fff]{1,3}?區)/) || rest.match(/^([\u4e00-\u9fff]{1,3}?[鄉鎮市])/);
+        if (dm) district = dm[1];
+      }
     } else {
-      const dm = norm.match(/^([^市縣]+?[區鄉鎮市])/);
+      const dm = norm.match(/^([\u4e00-\u9fff]{1,3}?區)/) || norm.match(/^([\u4e00-\u9fff]{1,3}?[鄉鎮市])/);
       if (dm) district = dm[1];
     }
     return { county, district };
   }
 
+  function stripCountyDistrict(normAddr) {
+    let s = String(normAddr || "").replace(/^\d{3,6}(?=[\u4e00-\u9fff])/, "");
+    const { county, district } = extractCountyDistrict(s);
+    if (county && s.startsWith(county)) s = s.slice(county.length);
+    if (district && s.startsWith(district)) s = s.slice(district.length);
+    return s;
+  }
+
+  function extractVillage(addr) {
+    const s = stripCountyDistrict(cleanAddrStr(addr));
+    const m = s.match(/^([\u4e00-\u9fff]{1,5}?里)(?:\d+鄰)?/);
+    return m ? m[1] : "";
+  }
+
   function extractStreetOrVillage(addr) {
-    let s = cleanAddrStr(addr);
-    s = s.replace(/^.*?[縣市]/, "").replace(/^.*?[區鄉鎮市]/, "");
-    s = s.replace(/^.*?里(?:\d+鄰)?/, "");
+    let s = stripCountyDistrict(cleanAddrStr(addr));
+    s = s.replace(/^[\u4e00-\u9fff]{1,5}?里(?:\d+鄰)?/, "");
     s = s.replace(/\d.*$/, "");
     return s;
   }
@@ -1522,9 +1675,8 @@
   }
 
   function canonicalStreetLaneNo(s) {
-    let str = cleanAddrStr(s);
-    str = str.replace(/^.*?[縣市]/, "").replace(/^.*?[區鄉鎮市]/, "");
-    str = str.replace(/^.*?里(?:\d+鄰)?/, "");
+    let str = stripCountyDistrict(cleanAddrStr(s));
+    str = str.replace(/^[\u4e00-\u9fff]{1,5}?里(?:\d+鄰)?/, "");
     str = str.replace(/(\d+)號[-－之](\d+)(?:號)?/g, "$1-$2號");
     str = str.replace(/(\d+)[-－之](\d+)號?/g, "$1-$2號");
     str = str.replace(/[號].*?(?:[一二三四五六七八九十\d]+(?:[-－至到、][一二三四五六七八九十\d]+)?(?:樓|層|[Ff])).*$/g, "號");
@@ -1548,6 +1700,7 @@
     const { county, district } = extractCountyDistrict(rawAddr);
     const targetCanonical = canonicalAddr(rawAddr);
     const targetStreetNo = canonicalStreetLaneNo(rawAddr);
+    const targetVillage = extractVillage(rawAddr);
     const targetStreet = extractStreetOrVillage(rawAddr);
     const targetSection = extractSection(rawAddr);
     const targetLane = extractLane(rawAddr);
@@ -1555,6 +1708,17 @@
     const targetNum = extractDoorplateNumber(rawAddr);
 
     if (!targetNum) return null;
+
+    // 無路名僅含「里」的鄉村門牌（例如「安定區港口里404-3號」「歸仁區看西里18號」）：
+    // 必須同里，且候選不可為路／街／大道門牌（避免誤配「看西里10鄰成功五街18號」；允許「港口里15鄰港口404號之3」）
+    function isVillageCompatible(itemAddr) {
+      if (targetStreet === "" && targetVillage) {
+        if (!itemAddr.includes(targetVillage)) return false;
+        const itemStreet = extractStreetOrVillage(itemAddr);
+        if (/(?:路|街|大道)/.test(itemStreet)) return false;
+      }
+      return true;
+    }
 
     // 嚴格巷弄與路段階層相容性檢查：
     // 1. 若原始地址沒寫「段」，候選門牌不可跨段；若有寫「段」，必須完全相同
@@ -1577,6 +1741,7 @@
       const itemAddr = cleanAddrStr(item.address);
       if (county && !itemAddr.includes(county)) continue;
       if (district && !itemAddr.includes(district)) continue;
+      if (!isVillageCompatible(itemAddr)) continue;
       if (!isLaneAlleySectionCompatible(itemAddr)) continue;
 
       if (canonicalAddr(item.address) === targetCanonical || canonicalStreetLaneNo(item.address) === targetStreetNo) {
@@ -1594,6 +1759,7 @@
       const itemAddr = cleanAddrStr(item.address);
       if (county && !itemAddr.includes(county)) continue;
       if (district && !itemAddr.includes(district)) continue;
+      if (!isVillageCompatible(itemAddr)) continue;
       if (targetStreet && !itemAddr.includes(targetStreet)) continue;
       if (!isLaneAlleySectionCompatible(itemAddr)) continue;
 
@@ -1612,6 +1778,7 @@
       const itemAddr = cleanAddrStr(item.address);
       if (county && !itemAddr.includes(county)) continue;
       if (district && !itemAddr.includes(district)) continue;
+      if (!isVillageCompatible(itemAddr)) continue;
       if (targetStreet && !itemAddr.includes(targetStreet)) continue;
       if (!isLaneAlleySectionCompatible(itemAddr)) continue;
 
