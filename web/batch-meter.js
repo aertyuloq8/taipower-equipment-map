@@ -1128,29 +1128,29 @@
   }
 
   async function gasJsonpDoorplate(addr) {
-    const d1 = await gasJsonpDoorplateSingle(addr, 12000);
-    if (hasNonEmptyDoorplateResults(d1)) {
-      return { data: d1, hadTransportError: false };
+    let lastData = await gasJsonpDoorplateSingle(addr, 12000);
+    if (hasNonEmptyDoorplateResults(lastData)) {
+      return { data: lastData, hadTransportError: false };
     }
-    if (isValidDoorplateResponse(d1)) {
-      // 國土測繪節點偶發空結果，合併台/臺異體字交換僅進行 1 次短退避重試
-      await new Promise(r => setTimeout(r, 300));
-      const retryAddr = addr.includes("台")
-        ? addr.replace(/台/g, "臺")
-        : (addr.includes("臺") ? addr.replace(/臺/g, "台") : addr);
-      const d2 = await gasJsonpDoorplateSingle(retryAddr, 8000);
-      if (hasNonEmptyDoorplateResults(d2)) {
-        return { data: d2, hadTransportError: false };
-      }
-      return { data: d2 || d1, hadTransportError: !isValidDoorplateResponse(d2) };
-    }
-    // 連線逾時或網路異常時進行 1 次傳輸重試
-    await new Promise(r => setTimeout(r, 700));
+    // 實證發現：國土測繪伺服器節點抖動時會回傳 HTTP 200 空結果
+    // 退避 800ms 進行第 1 次重試（避開瞬時抖動與限流視窗）
+    await new Promise(r => setTimeout(r, 800));
     const d2 = await gasJsonpDoorplateSingle(addr, 10000);
     if (hasNonEmptyDoorplateResults(d2)) {
       return { data: d2, hadTransportError: false };
     }
-    return { data: d2, hadTransportError: !isValidDoorplateResponse(d2) };
+    if (d2) lastData = d2;
+    // 若仍無結果且包含「台」或「臺」，交換異體字進行第 2 次容錯重試
+    if (addr.includes("台") || addr.includes("臺")) {
+      const altAddr = addr.includes("台") ? addr.replace(/台/g, "臺") : addr.replace(/臺/g, "台");
+      await new Promise(r => setTimeout(r, 500));
+      const d3 = await gasJsonpDoorplateSingle(altAddr, 8000);
+      if (hasNonEmptyDoorplateResults(d3)) {
+        return { data: d3, hadTransportError: false };
+      }
+      if (d3) lastData = d3;
+    }
+    return { data: lastData, hadTransportError: !isValidDoorplateResponse(lastData) };
   }
 
   // 建立門牌與桿號查詢快取，避免重複地址反覆呼叫網路
@@ -3316,8 +3316,8 @@
     const tpcFunc = window.tpcCodeToLatLng;
     const strategy = document.querySelector('input[name="batchLocStrategy"]:checked')?.value || "smart";
 
-    // 自適應並行隊列（兼顧速度與官方防爬蟲限制，快取命中零休眠，連敗自動退避）
-    const CONCURRENCY = 5;
+    // 溫和單線程自適應批次預熱 + 階段 C 保守三試驗證（避免觸發國土測繪靜默限流誤退電桿）
+    const CONCURRENCY = 3;
     let nextIndex = 0;
     let poleApiUnavailable = false;
     const runMissSet = new Set();
@@ -3330,8 +3330,8 @@
     let consecutiveNetErrors = 0;
     let backoffUntil = 0;
 
-    // 階段 B：若為多筆門牌且 GAS 支援 addrGeoBatch，先針對「未快取獨立主門牌」批次預熱
-    // （舊版 GAS 若回傳不支援，將自動標記並無痛降級回層級一單筆查詢）
+    // 階段 B：溫和單線程動態切批預熱（每次 8 筆，偵測高空率自動降為 5 筆並冷卻 2.5s）
+    // 嚴禁在批次階段將空結果寫入 runMissSet；統一交給階段 B2 補查與階段 C 單筆三試確認
     if (gasBatchApiSupported !== false && String(window.CADASTRE_GAS_URL || "").trim()) {
       const uniqueDoorplates = new Map();
       let doorplateRecordCount = 0;
@@ -3367,68 +3367,138 @@
         }
       }
 
+      const takeNextBatchChunk = (list, startIdx, maxItems, maxUrlLen) => {
+        if (startIdx >= list.length) return [];
+        const chunks = buildDoorplateBatchChunks(list.slice(startIdx, startIdx + maxItems), maxItems, maxUrlLen);
+        return chunks.length > 0 ? chunks[0] : [];
+      };
+
+      const batchEmptyRetryEntries = [];
+      const batchEmptyRetryKeys = new Set();
+      const enqueueRetry = (entry) => {
+        if (!batchEmptyRetryKeys.has(entry.cacheKey)) {
+          batchEmptyRetryKeys.add(entry.cacheKey);
+          batchEmptyRetryEntries.push(entry);
+        }
+      };
+
       if (uncachedEntries.length >= 2 || (uncachedEntries.length === 1 && doorplateRecordCount >= 2)) {
-        const chunks = buildDoorplateBatchChunks(uncachedEntries, 12, 1900);
-        let chunkIdx = 0;
+        let cursor = 0;
         let batchDone = 0;
         let batchAbort = false;
         let batchConsecutiveErrors = 0;
-        const batchPoolSize = Math.min(2, chunks.length);
+        let currentBatchSize = 8;
+        let currentPaceMs = 350;
+        let cleanChunksStreak = 0;
 
-        const runBatchWorker = async (workerId) => {
-          if (workerId > 0) await new Promise(res => setTimeout(res, 150));
-          while (!batchAbort && chunkIdx < chunks.length) {
-            const myIdx = chunkIdx++;
-            const chunk = chunks[myIdx];
-            const words = chunk.map(e => e.queryAddr);
-            controls.progressText.textContent = `正在批次查詢門牌 (${batchDone}/${uncachedEntries.length} 處獨立門牌)...`;
-            const resp = await gasJsonpDoorplateBatch(words, 25000);
-            if (resp.status === "unsupported") {
-              batchAbort = true;
-              return;
-            }
-            if (resp.status === "ok") {
-              ranBatchPrefetch = true;
-              batchNetworkChunks++;
-              batchServerCacheHits += resp.cacheHits;
-              batchConsecutiveErrors = 0;
-              for (const entry of chunk) {
-                const item = resp.items[entry.queryAddr];
-                if (item && Array.isArray(item.results)) {
-                  const trimmed = trimDoorplateResults(item.results);
-                  if (trimmed.length > 0) {
-                    doorplateCache.set(entry.cacheKey, trimmed);
-                    idbWritePromises.push(DoorplateGeoCache.set(entry.cacheKey, trimmed));
-                    prewarmedNetworkKeys.add(entry.cacheKey);
-                  } else if (item.ok !== false) {
-                    // GAS 已完成「台↔臺」容錯仍無結果；僅記入本輪 miss 集合，絕不寫入持久快取
-                    runMissSet.add(entry.cacheKey);
-                    prewarmedNetworkKeys.add(entry.cacheKey);
-                  }
-                  // 若 item.ok === false，保持未快取狀態交由階段 C 單筆重試
-                }
+        while (!batchAbort && cursor < uncachedEntries.length) {
+          const chunk = takeNextBatchChunk(uncachedEntries, cursor, currentBatchSize, 1900);
+          if (!chunk.length) break;
+          cursor += chunk.length;
+          const words = chunk.map(e => e.queryAddr);
+          controls.progressText.textContent = `正在批次查詢門牌 (${batchDone}/${uncachedEntries.length} 處獨立門牌)...`;
+          const resp = await gasJsonpDoorplateBatch(words, 25000);
+          if (resp.status === "unsupported") {
+            batchAbort = true;
+            break;
+          }
+          if (resp.status === "ok") {
+            ranBatchPrefetch = true;
+            batchNetworkChunks++;
+            batchServerCacheHits += resp.cacheHits;
+            batchConsecutiveErrors = 0;
+            let emptyInChunk = 0;
+            for (const entry of chunk) {
+              const item = resp.items[entry.queryAddr];
+              const trimmed = (item && Array.isArray(item.results)) ? trimDoorplateResults(item.results) : [];
+              if (trimmed.length > 0) {
+                doorplateCache.set(entry.cacheKey, trimmed);
+                idbWritePromises.push(DoorplateGeoCache.set(entry.cacheKey, trimmed));
+                prewarmedNetworkKeys.add(entry.cacheKey);
+              } else {
+                // 絕不於批次階段將空結果記入 runMissSet（防止國土測繪靜默限流誤退電桿）
+                emptyInChunk++;
+                enqueueRetry(entry);
               }
-              batchDone += chunk.length;
-              const pct = Math.min(65, Math.round((batchDone / uncachedEntries.length) * 65));
-              controls.progressFill.style.width = `${pct}%`;
-              controls.progressText.textContent = `正在批次查詢門牌 (${batchDone}/${uncachedEntries.length} 處獨立門牌)...`;
-              if (chunkIdx < chunks.length && !batchAbort) {
-                await new Promise(res => setTimeout(res, 150));
+            }
+            batchDone += chunk.length;
+            const pct = Math.min(60, Math.round((batchDone / uncachedEntries.length) * 60));
+            controls.progressFill.style.width = `${pct}%`;
+            controls.progressText.textContent = `正在批次查詢門牌 (${batchDone}/${uncachedEntries.length} 處獨立門牌)...`;
+
+            if (chunk.length >= 4 && emptyInChunk >= Math.ceil(chunk.length * 0.5)) {
+              // 偵測到高空率疑似觸發國土測繪限流：縮批降速並冷卻 2.5s
+              cleanChunksStreak = 0;
+              currentBatchSize = 5;
+              currentPaceMs = 750;
+              if (cursor < uncachedEntries.length) {
+                await new Promise(res => setTimeout(res, 2500));
               }
             } else {
-              batchConsecutiveErrors++;
-              if (batchConsecutiveErrors >= 2) {
-                batchAbort = true;
-                return;
+              if (emptyInChunk <= 1) {
+                cleanChunksStreak++;
+                if (cleanChunksStreak >= 3) {
+                  currentBatchSize = 8;
+                  currentPaceMs = 350;
+                }
               }
-              await new Promise(res => setTimeout(res, 400));
+              if (cursor < uncachedEntries.length) {
+                await new Promise(res => setTimeout(res, currentPaceMs));
+              }
+            }
+          } else {
+            batchConsecutiveErrors++;
+            await new Promise(res => setTimeout(res, 1500));
+            if (batchConsecutiveErrors >= 2) {
+              batchAbort = true;
+              break;
             }
           }
-        };
+        }
 
-        const batchWorkers = [];
-        for (let bw = 0; bw < batchPoolSize; bw++) batchWorkers.push(runBatchWorker(bw));
-        await Promise.all(batchWorkers);
+        // 階段 B2：冷卻 1.5s 後以溫和小批（4 筆 / 600ms 間隔）補查首輪空結果門牌
+        if (ranBatchPrefetch && gasBatchApiSupported !== false && batchEmptyRetryEntries.length >= 2) {
+          controls.progressText.textContent = `冷卻後準備補查 ${batchEmptyRetryEntries.length} 處未命中門牌...`;
+          await new Promise(res => setTimeout(res, 1500));
+          let retryCursor = 0;
+          let retryDone = 0;
+          let retryErrors = 0;
+          while (retryCursor < batchEmptyRetryEntries.length) {
+            const chunk = takeNextBatchChunk(batchEmptyRetryEntries, retryCursor, 4, 1900);
+            if (!chunk.length) break;
+            retryCursor += chunk.length;
+            const words = chunk.map(e => e.queryAddr);
+            controls.progressText.textContent = `正在補查未命中門牌 (${retryDone}/${batchEmptyRetryEntries.length} 處)...`;
+            const resp = await gasJsonpDoorplateBatch(words, 25000);
+            if (resp.status === "unsupported") break;
+            if (resp.status === "ok") {
+              batchNetworkChunks++;
+              batchServerCacheHits += resp.cacheHits;
+              retryErrors = 0;
+              for (const entry of chunk) {
+                const item = resp.items[entry.queryAddr];
+                const trimmed = (item && Array.isArray(item.results)) ? trimDoorplateResults(item.results) : [];
+                if (trimmed.length > 0) {
+                  doorplateCache.set(entry.cacheKey, trimmed);
+                  idbWritePromises.push(DoorplateGeoCache.set(entry.cacheKey, trimmed));
+                  prewarmedNetworkKeys.add(entry.cacheKey);
+                }
+                // 補查仍空者依舊不寫入 runMissSet，交由階段 C 單筆三試最終確認
+              }
+              retryDone += chunk.length;
+              const pct = 60 + Math.min(15, Math.round((retryDone / batchEmptyRetryEntries.length) * 15));
+              controls.progressFill.style.width = `${pct}%`;
+              controls.progressText.textContent = `正在補查未命中門牌 (${retryDone}/${batchEmptyRetryEntries.length} 處)...`;
+              if (retryCursor < batchEmptyRetryEntries.length) {
+                await new Promise(res => setTimeout(res, 600));
+              }
+            } else {
+              retryErrors++;
+              if (retryErrors >= 2) break;
+              await new Promise(res => setTimeout(res, 1200));
+            }
+          }
+        }
       }
     }
 
@@ -3450,20 +3520,20 @@
           consecutiveNetErrors++;
           if (consecutiveNetErrors >= 3) {
             backoffUntil = Math.max(backoffUntil, Date.now() + 2500);
-            await new Promise(res => setTimeout(res, 350));
+            await new Promise(res => setTimeout(res, 500));
             return;
           }
         } else {
           consecutiveNetErrors = 0;
         }
-        await new Promise(res => setTimeout(res, 90));
+        await new Promise(res => setTimeout(res, 200));
       }
     };
 
     async function processNextRecord(workerId) {
       if (workerId > 0) {
         // 錯開並行線程初次發起時間，避免多線程同一毫秒同時發起請求
-        await new Promise(r => setTimeout(r, workerId * 100));
+        await new Promise(r => setTimeout(r, workerId * 250));
       }
       while (nextIndex < total) {
         const i = nextIndex++;
@@ -3558,7 +3628,7 @@
               r.locLabel = "⚡ 門牌查無或偏離，轉用現場電桿圖號定位";
               fallbackCount++;
             }
-            // 快取命中零休眠；僅實際網路查詢才平滑節流 90ms（異常連敗自動退避）
+            // 快取命中零休眠；僅實際網路查詢才平滑節流 200ms（異常連敗自動退避）
             await afterDoorplateCall(meta, dpKey);
           } else if (r.code && typeof tpcFunc === "function") {
             const pt = resolvePoleCoord(r.code);
@@ -3596,7 +3666,7 @@
 
         completed++;
         const pct = ranBatchPrefetch
-          ? 65 + Math.round((completed / total) * 35)
+          ? 75 + Math.round((completed / total) * 25)
           : Math.round((completed / total) * 100);
         controls.progressFill.style.width = `${pct}%`;
         controls.progressText.textContent = `正在定位 (${completed}/${total})：${r.addr || r.code || formatCustNo(r.custNo)}...`;
