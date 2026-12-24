@@ -95,6 +95,25 @@
     return str;
   }
 
+  const COUNTY_CITY_RE = /(?:[台臺]北市|新北市|桃園市|[台臺]中市|[台臺]南市|高雄市|基隆市|新竹市|嘉義市|新竹縣|苗栗縣|彰化縣|南投縣|雲林縣|嘉義縣|屏東縣|宜蘭縣|花蓮縣|[台臺]東縣|澎湖縣|金門縣|連江縣)/;
+  function hasCityOrCounty(s) {
+    return COUNTY_CITY_RE.test(String(s || ""));
+  }
+  function isTainanAddr(s) {
+    return /^[台臺]南市/.test(String(s || "").trim());
+  }
+  function sortTainanFirst(list) {
+    if (!Array.isArray(list) || list.length <= 1) return list || [];
+    const tainan = [];
+    const others = [];
+    for (const item of list) {
+      const text = typeof item === "string" ? item : (item && (item.address || item.r || ""));
+      if (isTainanAddr(text)) tainan.push(item);
+      else others.push(item);
+    }
+    return tainan.concat(others);
+  }
+
   function gasJsonpSingle(params, timeoutMs = 12000){
     return new Promise((resolve, reject)=>{
       const cb = `__gas_${Date.now()}_${Math.random().toString(36).slice(2,6)}`;
@@ -132,32 +151,59 @@
     return null;
   }
 
-  // ---- 國土測繪精確門牌清單（經 GAS 代理，與 maps.nlsc.gov.tw 一致）----
+  // ---- 國土測繪精確門牌清單（經 GAS 代理，台南版預設以臺南市為優先）----
   async function fetchNLSC(q){
     const addr = cleanAddrWord(q);
     if(!addr) return [];
+    const explicitCounty = hasCityOrCounty(addr);
+    const preferTainan = !explicitCounty || isTainanAddr(addr);
     try{
-      const data = await gasJsonp({ action: "addr", word: addr });
-      const list = (data && Array.isArray(data.results)) ? data.results.reverse() : [];
+      let list = [];
+      if(!explicitCounty){
+        const tnData = await gasJsonp({ action: "addr", word: "臺南市" + addr });
+        list = (tnData && Array.isArray(tnData.results)) ? tnData.results.slice().reverse() : [];
+        if(!list.length){
+          const rawData = await gasJsonp({ action: "addr", word: addr });
+          list = (rawData && Array.isArray(rawData.results)) ? rawData.results.slice().reverse() : [];
+        }
+      } else {
+        const data = await gasJsonp({ action: "addr", word: addr });
+        list = (data && Array.isArray(data.results)) ? data.results.slice().reverse() : [];
+      }
       if(list.length){
-        return list.map((addrStr, i)=>{
+        const seen = new Set();
+        const deduped = [];
+        for(const s of list){
+          const text = String(s || "").trim();
+          if(!text || seen.has(text)) continue;
+          seen.add(text);
+          deduped.push(text);
+        }
+        const ordered = preferTainan ? sortTainanFirst(deduped) : deduped;
+        return ordered.map((addrStr, i)=>{
           const key = `nlsc_${i}_${addrStr}`;
           const plate = { r: addrStr, d: "", la: null, ln: null, k: key, addr: addrStr };
           state.platesByKey.set(key, plate);
           return plate;
         });
       }
-      // 智慧雙軌補強：若 action=addr 清單查無結果，且使用者輸入的是具體門牌號碼（例如含有數字號），自動升級以 action=addrGeo 定位
+      // 智慧雙軌補強：若 action=addr 清單查無結果，且使用者輸入的是具體門牌號碼，自動升級以 action=addrGeo 定位
       if(/\d+號?$/.test(addr)){
-        let geoData = await gasJsonp({ action: "addrGeo", word: addr });
-        let geoList = (geoData && Array.isArray(geoData.results)) ? geoData.results : [];
-        if(!geoList.length && (addr.includes("台") || addr.includes("臺"))){
-          const altAddr = addr.includes("台") ? addr.replace(/台/g, "臺") : addr.replace(/臺/g, "台");
-          geoData = await gasJsonp({ action: "addrGeo", word: altAddr });
-          geoList = (geoData && Array.isArray(geoData.results)) ? geoData.results : [];
+        const geoWords = !explicitCounty ? ["臺南市" + addr, addr] : [addr];
+        let geoList = [];
+        for(const gw of geoWords){
+          let geoData = await gasJsonp({ action: "addrGeo", word: gw });
+          geoList = (geoData && Array.isArray(geoData.results)) ? geoData.results.slice() : [];
+          if(!geoList.length && (gw.includes("台") || gw.includes("臺"))){
+            const altAddr = gw.includes("台") ? gw.replace(/台/g, "臺") : gw.replace(/臺/g, "台");
+            geoData = await gasJsonp({ action: "addrGeo", word: altAddr });
+            geoList = (geoData && Array.isArray(geoData.results)) ? geoData.results.slice() : [];
+          }
+          if(geoList.length) break;
         }
         if(geoList.length){
-          return geoList.map((item, i)=>{
+          const orderedGeo = (preferTainan && geoList.length > 1) ? sortTainanFirst(geoList) : geoList;
+          return orderedGeo.map((item, i)=>{
             const addrStr = item.address || addr;
             const key = `nlsc_geo_${i}_${addrStr}`;
             const plate = { r: addrStr, d: "", la: item.y, ln: item.x, k: key, addr: addrStr };
