@@ -572,11 +572,26 @@ window.__appBooted = true;
           });
           const toolsFold = document.getElementById("recordsToolsFold");
           if (toolsFold) {
-            const collapseToolsFold = () => {
-              if (toolsFold.open) {
-                toolsFold.open = false;
-                try { localStorage.setItem("recordsToolsOpen", "0"); } catch { /* ignore */ }
+            const scrollEl = document.querySelector("#tabRecords .folders-section");
+            const isRecordsToolsBusy = () => {
+              const progress = document.getElementById("backupProgress");
+              return Boolean(progress && !progress.hidden);
+            };
+            let lastScrollTop = scrollEl ? scrollEl.scrollTop : 0;
+            const collapseToolsFold = ({ compensate = false } = {}) => {
+              if (!toolsFold.open || isRecordsToolsBusy()) return false;
+              const anchorEl = (compensate && scrollEl) ? toolsFold.nextElementSibling : null;
+              const anchorBeforeTop = anchorEl ? anchorEl.getBoundingClientRect().top : null;
+              toolsFold.open = false;
+              try { localStorage.setItem("recordsToolsOpen", "0"); } catch { /* ignore */ }
+              if (anchorEl && anchorBeforeTop !== null && scrollEl) {
+                const anchorShift = anchorEl.getBoundingClientRect().top - anchorBeforeTop;
+                if (Math.abs(anchorShift) > 0.5) {
+                  scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + anchorShift);
+                }
+                lastScrollTop = scrollEl.scrollTop;
               }
+              return true;
             };
             toolsFold.querySelectorAll("button").forEach(btn => {
               if (["driveBackupBtn", "driveRestoreBtn", "driveDeleteBtn", "storageRefreshBtn", "requestPersistentStorageBtn", "cleanOrphanPhotosBtn"].includes(btn.id)) return;
@@ -589,11 +604,39 @@ window.__appBooted = true;
                     });
                     obs.observe(progress, { attributes: true, attributeFilter: ["hidden"] });
                   } else {
-                    setTimeout(collapseToolsFold, 800);
+                    setTimeout(() => collapseToolsFold(), 800);
                   }
                 }, 400);
               });
             });
+            if (scrollEl) {
+              let foldRaf = 0;
+              scrollEl.addEventListener("scroll", () => {
+                if (foldRaf) return;
+                foldRaf = window.requestAnimationFrame(() => {
+                  foldRaf = 0;
+                  const curTop = scrollEl.scrollTop;
+                  const scrollingDown = curTop > lastScrollTop;
+                  lastScrollTop = curTop;
+                  if (!scrollingDown || !toolsFold.open || isRecordsToolsBusy()) return;
+                  const foldRect = toolsFold.getBoundingClientRect();
+                  const wrapRect = scrollEl.getBoundingClientRect();
+                  if (wrapRect.height > 0 && foldRect.bottom <= wrapRect.top + 8) {
+                    collapseToolsFold({ compensate: true });
+                  }
+                });
+              }, { passive: true });
+            }
+            const collapseOnLowerInteract = () => {
+              collapseToolsFold({ compensate: Boolean(scrollEl && scrollEl.scrollTop > 0) });
+            };
+            document.getElementById("recordsSearchInput")?.addEventListener("focus", collapseOnLowerInteract);
+            document.getElementById("recordsUrgencyFilter")?.addEventListener("focus", collapseOnLowerInteract);
+            document.getElementById("recordsUrgencyFilter")?.addEventListener("change", collapseOnLowerInteract);
+            document.getElementById("folderList")?.addEventListener("click", collapseOnLowerInteract);
+            document.getElementById("showAllStarsBtn")?.addEventListener("click", collapseOnLowerInteract);
+            document.getElementById("hideAllStarsBtn")?.addEventListener("click", collapseOnLowerInteract);
+            document.getElementById("selectAllBtn")?.addEventListener("click", collapseOnLowerInteract);
           }
         })();
         document.getElementById("photoBrowserSelectAllBtn").addEventListener("click", selectAllVisibleBrowserPhotos);
@@ -2292,7 +2335,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.51-tn";
+          verLink.textContent = "系統版本：v2.8.52-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {

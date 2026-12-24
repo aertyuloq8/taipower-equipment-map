@@ -9425,6 +9425,60 @@
     controls.toggle?.addEventListener("click", () => setPanelOpen(!controls.panel?.classList.contains("is-open")));
     controls.close?.addEventListener("click", () => setPanelOpen(false));
 
+    // 方案 A：批次頂部工具總抽屜滑出頂端視野自動收折（含高度差防跳動補償＋進度條保護）
+    (function initBatchToolsFoldAutoCollapse() {
+      const fold = document.getElementById("batchToolsMasterFold");
+      const advFold = document.getElementById("batchAdvancedFold");
+      const scrollEl = controls.panel?.querySelector(".v2-batch-inner") || null;
+      const listPane = controls.panel?.querySelector('.v2-tab-pane[data-pane="list"]') || null;
+      if (!fold || !scrollEl) return;
+      const isBatchToolsBusy = () => {
+        const expP = document.getElementById("batchExportProgress");
+        const drvP = document.getElementById("batchDriveProgress");
+        return Boolean((expP && !expP.hidden) || (drvP && !drvP.hidden));
+      };
+      let lastScrollTop = scrollEl.scrollTop;
+      const collapseBatchTools = ({ compensate = false } = {}) => {
+        if (!fold.open || isBatchToolsBusy()) return false;
+        const anchorEl = compensate ? fold.nextElementSibling : null;
+        const anchorBeforeTop = anchorEl ? anchorEl.getBoundingClientRect().top : null;
+        fold.open = false;
+        if (advFold) advFold.open = false;
+        if (anchorEl && anchorBeforeTop !== null) {
+          const anchorShift = anchorEl.getBoundingClientRect().top - anchorBeforeTop;
+          if (Math.abs(anchorShift) > 0.5) {
+            scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + anchorShift);
+          }
+          lastScrollTop = scrollEl.scrollTop;
+        }
+        return true;
+      };
+      let foldRaf = 0;
+      scrollEl.addEventListener("scroll", () => {
+        if (foldRaf) return;
+        foldRaf = window.requestAnimationFrame(() => {
+          foldRaf = 0;
+          const curTop = scrollEl.scrollTop;
+          const scrollingDown = curTop > lastScrollTop;
+          lastScrollTop = curTop;
+          if (!scrollingDown || !fold.open || isBatchToolsBusy()) return;
+          if (listPane && listPane.hidden) return;
+          const foldRect = fold.getBoundingClientRect();
+          const wrapRect = scrollEl.getBoundingClientRect();
+          if (wrapRect.height > 0 && foldRect.bottom <= wrapRect.top + 8) {
+            collapseBatchTools({ compensate: true });
+          }
+        });
+      }, { passive: true });
+      const collapseOnLowerInteract = () => {
+        collapseBatchTools({ compensate: scrollEl.scrollTop > 0 });
+      };
+      document.getElementById("batchQuickSearchInput")?.addEventListener("focus", collapseOnLowerInteract);
+      document.getElementById("batchPhotoFilterRow")?.addEventListener("click", collapseOnLowerInteract);
+      document.getElementById("batchPatrolBar")?.addEventListener("click", collapseOnLowerInteract);
+      document.getElementById("batchMeterList")?.addEventListener("click", collapseOnLowerInteract);
+    })();
+
     // 清單區單一事件委派（涵蓋載入更多與點擊卡片聚焦地圖，避免上千筆重複綁定）
     controls.list?.addEventListener("click", (e) => {
       const moreBtn = e.target.closest("#batchListLoadMoreBtn");
