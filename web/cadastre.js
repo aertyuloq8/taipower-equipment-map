@@ -83,6 +83,8 @@
   let cadastreBookmarks = loadCadastreBookmarks();
   let cadastreBookmarkLayers = new Map();
   let cadastreSelectedIds = new Set();
+  let currentCadastreData = null;
+  let currentCadastrePayload = null;
   window.addEventListener("bookmarksRestored", () => {
     // Try IndexedDB first, fallback to localStorage
     if (window.__bookmarkDB) {
@@ -485,6 +487,8 @@
     const map = getMap();
     if (map && state.overlayLayer) map.removeLayer(state.overlayLayer);
     state.overlayLayer = null;
+    currentCadastreData = null;
+    currentCadastrePayload = null;
     controls.result?.replaceChildren();
     if (controls.result) controls.result.hidden = true;
     setFallbackVisible(false);
@@ -1060,7 +1064,6 @@
     return `<div class="v2-cadastre-popup"><strong>${escapeHtml(sectionName)} ${escapeHtml(parcel)} 地號</strong><br><span>${escapeHtml(featureTown)} · ${escapeHtml(sectionCode)}</span>${evolution ? `<br><span class="v2-cadastre-popup-evolution">↳ ${escapeHtml(evolution)}</span>` : ""}${area ? `<br><span>面積：${escapeHtml(formatCadastreValue({ key: "AREA" }, area))}</span>` : ""}<details class="v2-cadastre-popup-details"><summary>詳細屬性</summary><dl class="v2-cadastre-detail-list">${detailRowsHtml(feature)}</dl></details>${actions}</div>`;
   }
 
-  let currentCadastreData = null;
   function showGeoJsonResult(feature, town, section, number, resolution) {
     if (!controls.result) return;
     const featureTown = featureProperty(feature, ["town", "TNAME"]) || town?.name || "--";
@@ -1077,7 +1080,6 @@
     currentCadastreData = { city: state.city, town, section, number, feature, resolution, source: "tainan" };
   }
 
-  let currentCadastrePayload = null;
   function drawGeoJsonOverlay(payload, town, section, number) {
     currentCadastrePayload = payload;
     const map = getMap();
