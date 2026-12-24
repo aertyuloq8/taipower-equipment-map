@@ -19,11 +19,33 @@
     setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 1800);
   }
   const requestTimeoutMs = 45_000;
+  const taiwanRequestTimeoutMs = 15_000;
+  const CADASTRE_SOURCE_KEY = "tp_cadastre_source_v1";
+  const SOURCE_DESCRIPTIONS = {
+    tainan: "臺南市地政向量圖層，支援完整屬性與重測／合併前舊地號轉換。",
+    taiwan: "全臺 22 縣市國土測繪圖資，載入極速並附帶土地資訊與歷年國土利用。",
+  };
+  function loadCadastreSource() {
+    try {
+      return localStorage.getItem(CADASTRE_SOURCE_KEY) === "taiwan" ? "taiwan" : "tainan";
+    } catch {
+      return "tainan";
+    }
+  }
+  function saveCadastreSource(source) {
+    try {
+      localStorage.setItem(CADASTRE_SOURCE_KEY, source === "taiwan" ? "taiwan" : "tainan");
+    } catch {}
+  }
   const controls = {
     panel: document.getElementById("v2CadastrePanel"),
     toggle: document.getElementById("v2CadastreToggle"),
     close: document.getElementById("v2CadastreClose"),
+    sourceTabs: document.getElementById("v2CadastreSourceTabs"),
+    desc: document.getElementById("v2CadastreDesc"),
     form: document.getElementById("v2CadastreForm"),
+    cityFixed: document.getElementById("v2CadastreCityFixed"),
+    city: document.getElementById("v2CadastreCity"),
     town: document.getElementById("v2CadastreTown"),
     section: document.getElementById("v2CadastreSection"),
     sectionSearch: document.getElementById("v2CadastreSectionSearch"),
@@ -34,6 +56,8 @@
     submit: document.getElementById("v2CadastreSubmit"),
     clear: document.getElementById("v2CadastreClear"),
     status: document.getElementById("v2CadastreStatus"),
+    fallbackWrap: document.getElementById("v2CadastreFallbackWrap"),
+    fallbackBtn: document.getElementById("v2CadastreFallbackBtn"),
     result: document.getElementById("v2CadastreResult"),
   };
   const CADASTRE_BOOKMARKS_KEY = "tp_cadastre_bookmarks_v1";
@@ -49,6 +73,7 @@
     if (window.__bookmarkDB) window.__bookmarkDB.saveBookmarks("cadastre", cadastreBookmarks).catch(() => {});
   }
   const state = {
+    source: loadCadastreSource(),
     city: null,
     cities: [],
     dropdownPromise: null,
@@ -139,6 +164,25 @@
     return window.__v2LeafletMap || null;
   }
 
+  function decodeBase64Utf8(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return "";
+    try {
+      const binary = atob(raw);
+      const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+      if (typeof TextDecoder === "function") {
+        return new TextDecoder("utf-8").decode(bytes);
+      }
+      return decodeURIComponent(escape(binary));
+    } catch {
+      return raw;
+    }
+  }
+
+  function setFallbackVisible(visible) {
+    if (controls.fallbackWrap) controls.fallbackWrap.hidden = !visible;
+  }
+
   function setStatus(message = "", options = {}) {
     if (!controls.status) return;
     controls.status.textContent = message;
@@ -213,7 +257,7 @@
           const name = String(section?.name || "").trim();
           if (!code || !name || seenSections.has(code)) return sectionItems;
           seenSections.add(code);
-          sectionItems.push({ code, name });
+          sectionItems.push({ code, name, office: String(section?.office || "").trim() });
           return sectionItems;
         }, []);
         items.push({ code: townCode, name: townName, sections });
@@ -260,8 +304,86 @@
     setHint("請先選擇鄉鎮市區。");
   }
 
+  function getCityByCode(code) {
+    return state.cities.find(city => city.code === code) || null;
+  }
+
+  function getTainanCity() {
+    return state.cities.find(city => city.code === fixedCityCode && fixedCityNames.has(city.name)) || null;
+  }
+
+  function syncSourceUi() {
+    const isTaiwan = state.source === "taiwan";
+    controls.sourceTabs?.querySelectorAll("[data-cadastre-source]").forEach(btn => {
+      const active = btn.dataset.cadastreSource === state.source;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+    if (controls.desc) {
+      controls.desc.textContent = SOURCE_DESCRIPTIONS[state.source] || SOURCE_DESCRIPTIONS.tainan;
+    }
+    if (controls.cityFixed) controls.cityFixed.hidden = isTaiwan;
+    if (controls.city) {
+      controls.city.hidden = !isTaiwan;
+      controls.city.disabled = !isTaiwan || !state.cities.length;
+    }
+    setFallbackVisible(false);
+  }
+
+  function populateTownsForCity(city, { preserveSelection = false } = {}) {
+    state.city = city || null;
+    if (!city) {
+      replaceOptions(controls.town, [], "請先選擇縣市");
+      if (controls.town) controls.town.disabled = true;
+      resetSections();
+      return;
+    }
+    const prevTownCode = preserveSelection ? (controls.town?.value || "") : "";
+    const placeholder = city.code === fixedCityCode ? "請選擇臺南市行政區" : `請選擇${city.name}行政區`;
+    replaceOptions(controls.town, city.towns, placeholder);
+    if (controls.town) controls.town.disabled = !city.towns.length;
+    if (preserveSelection && prevTownCode && city.towns.some(t => t.code === prevTownCode)) {
+      controls.town.value = prevTownCode;
+    } else {
+      resetSections();
+    }
+  }
+
+  function setCadastreSource(nextSource, { persist = true, silent = false } = {}) {
+    const normalized = nextSource === "taiwan" ? "taiwan" : "tainan";
+    state.source = normalized;
+    if (persist) saveCadastreSource(normalized);
+    const prevCityCode = state.city?.code || "";
+    syncSourceUi();
+    if (state.cities.length) {
+      if (normalized === "taiwan") {
+        const targetCity = getCityByCode(prevCityCode) || getTainanCity() || state.cities[0];
+        if (controls.city) controls.city.value = targetCity?.code || "";
+        if (targetCity && targetCity.code !== prevCityCode) {
+          populateTownsForCity(targetCity);
+        } else {
+          state.city = targetCity;
+        }
+        if (!silent) {
+          setStatus(`已切換為「全臺地籍」（目前：${state.city?.name || "臺南市"}）；可切換 22 縣市並檢視歷年國土利用。`);
+        }
+      } else {
+        const tainan = getTainanCity();
+        if (controls.city && tainan) controls.city.value = tainan.code;
+        if (prevCityCode !== fixedCityCode) {
+          populateTownsForCity(tainan);
+        } else {
+          state.city = tainan;
+        }
+        if (!silent) {
+          setStatus("已切換為「臺南地籍」；支援完整地政屬性與重測／合併舊地號轉換。");
+        }
+      }
+    }
+  }
+
   async function ensureDropdowns() {
-    if (state.city) return state.city;
+    if (state.cities.length && state.city) return state.city;
     if (state.dropdownPromise) return state.dropdownPromise;
     state.dropdownPromise = (async () => {
       try {
@@ -269,15 +391,22 @@
         const response = await fetch(new URL(dataUrl, window.location.href), { cache: "force-cache", headers: { Accept: "application/json" } });
         if (!response.ok) throw new Error(`地籍下拉資料無法載入（HTTP ${response.status}）。`);
         state.cities = normalizeCatalog(await response.json());
-        state.city = state.cities.find(city => city.code === fixedCityCode && fixedCityNames.has(city.name)) || null;
-        if (!state.city) throw new Error("地籍下拉資料沒有臺南市。" );
-        replaceOptions(controls.town, state.city.towns, "請選擇臺南市行政區");
-        controls.town.disabled = false;
-        resetSections();
-        setStatus("已固定為臺南市；請選擇鄉鎮市區後輸入地段關鍵字。" );
+        const tainan = getTainanCity();
+        if (!tainan) throw new Error("地籍下拉資料沒有臺南市。");
+        replaceOptions(controls.city, state.cities, "請選擇縣市");
+        state.city = tainan;
+        if (controls.city) controls.city.value = state.city.code;
+        populateTownsForCity(state.city);
+        syncSourceUi();
+        setStatus(
+          state.source === "taiwan"
+            ? "已啟用全臺地籍（預設臺南市）；可切換縣市或直接選擇鄉鎮市區查詢。"
+            : "已固定為臺南市；請選擇鄉鎮市區後輸入地段關鍵字。"
+        );
         return state.city;
       } catch (error) {
-        controls.town.disabled = true;
+        if (controls.city) controls.city.disabled = true;
+        if (controls.town) controls.town.disabled = true;
         resetSections();
         setStatus(String(error?.message || "地籍下拉資料無法載入。"), { error: true });
         state.dropdownPromise = null;
@@ -347,6 +476,7 @@
 
   function prepareNextQuery() {
     state.requestSequence += 1;
+    setFallbackVisible(false);
     clearOverlay({ keepStatus: true });
     setBusy(false);
   }
@@ -357,6 +487,7 @@
     state.overlayLayer = null;
     controls.result?.replaceChildren();
     if (controls.result) controls.result.hidden = true;
+    setFallbackVisible(false);
     if (!keepStatus) setStatus("已清除地籍套繪結果。" );
   }
 
@@ -426,6 +557,96 @@
     });
   }
 
+  function taiwanApiUrl() {
+    return String(window.CADASTRE_TAIWAN_API_URL || "https://taipower-taiwan-map.vercel.app/api/cadastre").trim();
+  }
+
+  function requestParcelTaiwanJsonp(params) {
+    const baseUrl = taiwanApiUrl();
+    if (!baseUrl) return Promise.reject(new Error("尚未設定全臺地籍查詢服務網址。"));
+    return new Promise((resolve, reject) => {
+      const callbackName = `__v2CadastreTwJsonp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      const script = document.createElement("script");
+      let settled = false;
+      const cleanup = () => {
+        window.clearTimeout(timeoutId);
+        script.remove();
+        try { delete window[callbackName]; } catch { window[callbackName] = undefined; }
+      };
+      const settle = (handler, value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        handler(value);
+      };
+      const timeoutId = window.setTimeout(() => {
+        settle(reject, new Error("全臺地籍查詢逾時，請稍後再試。原有設備圖層未受影響。"));
+      }, taiwanRequestTimeoutMs);
+      window[callbackName] = payload => {
+        if (payload?.ok === false || payload?.error) {
+          settle(reject, new Error(String(payload?.error || "全臺地籍查詢服務沒有回傳資料。")));
+          return;
+        }
+        settle(resolve, payload);
+      };
+      try {
+        const url = new URL(baseUrl, window.location.href);
+        url.searchParams.set("callback", callbackName);
+        Object.entries(params).forEach(([key, value]) => {
+          if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, value);
+        });
+        script.async = true;
+        script.referrerPolicy = "no-referrer";
+        script.onerror = () => settle(reject, new Error("全臺地籍查詢服務無法連線，請稍後再試。"));
+        script.src = url.toString();
+        document.head.append(script);
+      } catch (error) {
+        settle(reject, error);
+      }
+    });
+  }
+
+  async function requestParcelTaiwan({ city, office, sect, number }) {
+    const baseUrl = taiwanApiUrl();
+    if (!baseUrl) throw new Error("尚未設定全臺地籍查詢服務網址。");
+    const params = { city, office, sect, number };
+    const url = new URL(baseUrl, window.location.href);
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, value);
+    });
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), taiwanRequestTimeoutMs) : null;
+    try {
+      const response = await fetch(url.toString(), {
+        headers: { Accept: "application/json" },
+        signal: controller?.signal,
+      });
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+      if (!response.ok || payload?.ok === false || payload?.error) {
+        throw new Error(String(payload?.error || `全臺地籍查詢失敗（HTTP ${response.status}）。`));
+      }
+      if (!payload) {
+        throw new Error("全臺地籍查詢服務回傳格式異常。");
+      }
+      return payload;
+    } catch (error) {
+      if (error?.name === "AbortError") {
+        throw new Error("全臺地籍查詢逾時，請稍後再試。原有設備圖層未受影響。");
+      }
+      if (error instanceof TypeError) {
+        return requestParcelTaiwanJsonp(params);
+      }
+      throw error;
+    } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+    }
+  }
+
   function imageLayers(payload) {
     const candidates = Array.isArray(payload?.imageLayers) ? payload.imageLayers : (Array.isArray(payload?.layers) ? payload.layers : []);
     return candidates.map(item => {
@@ -436,41 +657,311 @@
     }).filter(Boolean);
   }
 
-  function showImageResult(layers, town, section, number) {
+  window.switchCadastrePopupTab = function(btn, tabName) {
+    if (!btn) return;
+    const root = btn.closest(".v2-cadastre-popup") || btn.closest(".v2-cadastre-summary-container");
+    if (!root) return;
+    root.querySelectorAll(".v2-cadastre-popup-tab-btn").forEach(b => {
+      const active = b.getAttribute("data-tab") === tabName;
+      b.classList.toggle("is-active", active);
+    });
+    root.querySelectorAll(".v2-cadastre-popup-tab-pane").forEach(p => {
+      const active = p.getAttribute("data-tab-pane") === tabName;
+      p.style.display = active ? "block" : "none";
+    });
+  };
+
+  function extractTaiwanMeta(payload, section) {
+    const area = payload?.area ?? payload?.ralid?.AA10 ?? "";
+    const zone = payload?.zone || (payload?.ralid?.AA11 ? decodeBase64Utf8(payload.ralid.AA11) : "");
+    const landUse = payload?.landUse || (payload?.ralid?.AA12 ? decodeBase64Utf8(payload.ralid.AA12) : "");
+    const declaredVal = payload?.declaredValue ?? payload?.ralid?.AA16 ?? "";
+    const declaredPrice = payload?.declaredPrice ?? payload?.ralid?.AA17 ?? "";
+    const regDate = payload?.regDate ?? payload?.ralid?.AA05 ?? "";
+    const officeStr = String(payload?.officeName || payload?.office || section?.office || "--").trim() || "--";
+    let areaStr = "";
+    if (area !== "" && area !== null && area !== undefined) {
+      const a = Number(String(area).replace(/,/g, ""));
+      if (Number.isFinite(a)) {
+        const ping = (a * 0.3025).toFixed(1);
+        areaStr = `${a.toLocaleString("zh-TW", { maximumFractionDigits: 2 })} ㎡ (約 ${ping} 坪)`;
+      }
+    }
+    const zoningStr = [zone, landUse].filter(Boolean).join(" · ");
+    const dateStr = regDate ? formatCadastreDate(regDate) : "";
+    return {
+      area,
+      areaStr,
+      zone,
+      landUse,
+      zoningStr,
+      declaredVal,
+      declaredPrice,
+      regDate,
+      dateStr,
+      officeStr,
+      ownerCategory: payload?.ownerCategory || "",
+      userList: Array.isArray(payload?.userList) ? payload.userList : [],
+      landUseHistory: Array.isArray(payload?.landUseHistory) ? payload.landUseHistory : [],
+    };
+  }
+
+  function buildCadastreTabbedPopupHtml({
+    city,
+    town,
+    section,
+    number,
+    officeStr,
+    navUrl,
+    areaStr,
+    zoningStr,
+    declaredVal,
+    declaredPrice,
+    dateStr,
+    ownerCategory,
+    userList,
+    landUseHistory,
+    isBookmark = false,
+    bookmarkId = "",
+  }) {
+    let ownerDisplay = ownerCategory || "";
+    if (!ownerDisplay && Array.isArray(userList) && userList.length > 0) {
+      ownerDisplay = userList.map(u => u.type ? `${u.name || ""} (${u.type})` : (u.name || "")).filter(Boolean).join("、");
+    }
+    if (!ownerDisplay) ownerDisplay = "依政府規定隱匿個資或無登記";
+
+    const historyItems = Array.isArray(landUseHistory) ? landUseHistory : [];
+    const historyCount = historyItems.length;
+
+    let historyTableHtml = "";
+    if (historyCount > 0) {
+      const rows = historyItems.map(item => `
+        <tr>
+          <td style="white-space:nowrap;font-weight:700;color:#0f766e;padding:4px 6px;border-bottom:1px solid #f1f5f9;text-align:center;">${escapeHtml(item.timeStr || (item.year ? item.year + "年" : "--"))}</td>
+          <td style="padding:4px 6px;border-bottom:1px solid #f1f5f9;color:#334155;">${escapeHtml([item.code, item.name].filter(Boolean).join(" - "))}</td>
+        </tr>
+      `).join("");
+
+      historyTableHtml = `
+        <div style="max-height:165px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:6px;background:#fff;margin-top:4px;-webkit-overflow-scrolling:touch;">
+          <table style="width:100%;border-collapse:collapse;font-size:11px;line-height:1.4;">
+            <thead>
+              <tr style="background:#f8fafc;color:#475569;border-bottom:1px solid #cbd5e1;position:sticky;top:0;z-index:2;">
+                <th style="padding:4px 6px;text-align:center;width:38%;">調查時間</th>
+                <th style="padding:4px 6px;text-align:left;">土地利用現況</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+        <div style="font-size:10px;color:#94a3b8;margin-top:4px;line-height:1.3;">* 本表為單點現況調查成果，非土地使用管制。</div>
+      `;
+    } else {
+      historyTableHtml = `
+        <div style="text-align:center;padding:18px 8px;color:#94a3b8;font-size:12px;background:#f8fafc;border-radius:6px;border:1px dashed #cbd5e1;margin-top:4px;">
+          查無歷年國土利用調查成果
+        </div>
+      `;
+    }
+
+    const cityLabel = typeof city === "string" ? city : (city?.name || "");
+    const townLabel = typeof town === "string" ? town : (town?.name || "");
+    const secName = section?.name || "";
+    const secCode = section?.code || "";
+    const officeBadge = officeStr && officeStr !== "--"
+      ? `<span style="font-size:10px;color:#64748b;background:#f1f5f9;border:1px solid #e2e8f0;padding:1px 5px;border-radius:4px;white-space:nowrap;">${escapeHtml(officeStr.endsWith("所") ? officeStr : `${officeStr}所`)}</span>`
+      : "";
+    const actionsHtml = isBookmark
+      ? `${navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener" style="flex:1;text-align:center;">🗺️ 導航</a>` : ""}<button type="button" data-cadastre-bookmark-hide="${escapeHtml(bookmarkId)}" style="flex:1;background:#f8fafc;color:#64748b;border:1px solid #cbd5e1;border-radius:5px;min-height:28px;padding:3px 6px;font-weight:800;font-size:12px;cursor:pointer;">🙈 隱藏</button>`
+      : `${navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener" style="flex:1;text-align:center;">🗺️ 導航</a>` : ""}<button type="button" data-cadastre-retain-popup style="flex:1;background:#ecfeff;color:#0f766e;border:1px solid #0f766e;border-radius:5px;min-height:28px;padding:3px 6px;font-weight:800;font-size:12px;cursor:pointer;">⭐ 收藏</button><button class="popup-clear-location-button" type="button" data-clear-cadastre-overlay style="flex:1;min-height:28px;padding:3px 6px;font-size:12px;">✕ 清除</button>`;
+
+    const valNum = declaredVal !== "" && declaredVal !== null && declaredVal !== undefined ? Number(String(declaredVal).replace(/,/g, "")) : NaN;
+    const priceNum = declaredPrice !== "" && declaredPrice !== null && declaredPrice !== undefined ? Number(String(declaredPrice).replace(/,/g, "")) : NaN;
+
+    return `
+      <div class="v2-cadastre-popup is-tabbed" style="line-height:1.5;">
+        <div style="border-bottom:1px solid #e2e8f0;padding-bottom:6px;margin-bottom:6px;padding-right:20px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <strong style="font-size:14px;color:#0f766e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(secName)} ${escapeHtml(formatParcel(number))} 地號</strong>
+            ${officeBadge}
+          </div>
+          <div style="font-size:11px;color:#64748b;margin-top:2px;">
+            ${escapeHtml(cityLabel)} ${escapeHtml(townLabel)} · 段代碼 ${escapeHtml(secCode)}
+          </div>
+        </div>
+
+        <div class="v2-cadastre-popup-tabs">
+          <button type="button" class="v2-cadastre-popup-tab-btn is-active" data-tab="info" onclick="window.switchCadastrePopupTab(this, 'info')">📋 土地資訊</button>
+          <button type="button" class="v2-cadastre-popup-tab-btn" data-tab="landuse" onclick="window.switchCadastrePopupTab(this, 'landuse')">🌱 國土利用 ${historyCount > 0 ? `(${historyCount})` : ""}</button>
+        </div>
+
+        <div class="v2-cadastre-popup-tab-pane" data-tab-pane="info" style="display:block;">
+          <div style="display:grid;gap:3px;font-size:12px;">
+            ${areaStr ? `<div>📐 面積：<strong>${escapeHtml(areaStr)}</strong></div>` : ""}
+            ${zoningStr ? `<div>🏛️ 分區：<strong>${escapeHtml(zoningStr)}</strong></div>` : ""}
+            ${Number.isFinite(valNum) && valNum > 0 ? `<div>💰 現值：<strong>${valNum.toLocaleString("zh-TW")} 元/㎡</strong></div>` : ""}
+            ${Number.isFinite(priceNum) && priceNum > 0 ? `<div>💵 地價：<strong>${priceNum.toLocaleString("zh-TW")} 元/㎡</strong></div>` : ""}
+            ${dateStr ? `<div>📅 登記：<strong>${escapeHtml(dateStr)}</strong></div>` : ""}
+            <div>👤 權利人：<strong style="color:#0f766e;">${escapeHtml(ownerDisplay)}</strong></div>
+          </div>
+        </div>
+
+        <div class="v2-cadastre-popup-tab-pane" data-tab-pane="landuse" style="display:none;">
+          <div style="font-size:11px;color:#64748b;">坐標點歷年現況調查結果：</div>
+          ${historyTableHtml}
+        </div>
+
+        <div class="v2-cadastre-popup-actions" style="margin-top:8px;padding-top:6px;border-top:1px solid #f1f5f9;display:flex;gap:6px;">
+          ${actionsHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function showImageResult(layers, city, town, section, number, payload) {
     if (!controls.result) return;
     const extent = layers[0]?.extent || [];
     const extentText = extent.length === 4
       ? `${extent[0].toFixed(6)}, ${extent[1].toFixed(6)} ～ ${extent[2].toFixed(6)}, ${extent[3].toFixed(6)}`
       : "--";
-    controls.result.innerHTML = `<strong>已套繪：${escapeHtml(section.name)} ${escapeHtml(formatParcel(number))} 地號</strong><span>國土測繪圖片已依 EXT 經緯度範圍套繪。</span><dl><dt>縣市</dt><dd>臺南市</dd><dt>鄉鎮市區</dt><dd>${escapeHtml(town.name)}</dd><dt>地段</dt><dd>${escapeHtml(section.name)}（${escapeHtml(section.code)}）</dd><dt>地號</dt><dd>${escapeHtml(formatParcel(number))}</dd><dt>圖片範圍</dt><dd class="v2-cadastre-extent">${escapeHtml(extentText)}</dd></dl>`;
+    const center = extent.length === 4 ? { lat: (extent[1] + extent[3]) / 2, lng: (extent[0] + extent[2]) / 2 } : null;
+    const navUrl = googleNavigationUrl(center);
+    const meta = extractTaiwanMeta(payload, section);
+    let ownerDisplay = meta.ownerCategory;
+    if (!ownerDisplay && meta.userList.length > 0) {
+      ownerDisplay = meta.userList.map(u => u.type ? `${u.name || ""} (${u.type})` : (u.name || "")).filter(Boolean).join("、");
+    }
+    if (!ownerDisplay) ownerDisplay = "依政府規定隱匿個資或無登記";
+
+    const historyCount = meta.landUseHistory.length;
+    const historyTableHtml = historyCount > 0
+      ? `<div style="max-height:180px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:6px;background:#fff;margin-top:6px;-webkit-overflow-scrolling:touch;">
+          <table style="width:100%;border-collapse:collapse;font-size:11px;line-height:1.4;">
+            <thead>
+              <tr style="background:#f8fafc;color:#475569;border-bottom:1px solid #cbd5e1;position:sticky;top:0;z-index:2;">
+                <th style="padding:4px 6px;text-align:center;width:35%;">調查時間</th>
+                <th style="padding:4px 6px;text-align:left;">土地利用現況</th>
+              </tr>
+            </thead>
+            <tbody>${meta.landUseHistory.map(item => `
+              <tr>
+                <td style="white-space:nowrap;font-weight:700;color:#0f766e;padding:4px 6px;border-bottom:1px solid #f1f5f9;text-align:center;">${escapeHtml(item.timeStr || (item.year ? item.year + "年" : "--"))}</td>
+                <td style="padding:4px 6px;border-bottom:1px solid #f1f5f9;color:#334155;">${escapeHtml([item.code, item.name].filter(Boolean).join(" - "))}</td>
+              </tr>`).join("")}</tbody>
+          </table>
+        </div>
+        <div style="font-size:10px;color:#94a3b8;margin-top:4px;line-height:1.3;">* 本表為單點現況調查成果，非土地使用管制。</div>`
+      : `<div style="text-align:center;padding:18px 8px;color:#94a3b8;font-size:12px;background:#f8fafc;border-radius:6px;border:1px dashed #cbd5e1;margin-top:6px;">查無歷年國土利用調查成果</div>`;
+
+    const valNum = meta.declaredVal !== "" && meta.declaredVal !== null && meta.declaredVal !== undefined ? Number(String(meta.declaredVal).replace(/,/g, "")) : NaN;
+    const priceNum = meta.declaredPrice !== "" && meta.declaredPrice !== null && meta.declaredPrice !== undefined ? Number(String(meta.declaredPrice).replace(/,/g, "")) : NaN;
+
+    controls.result.innerHTML = `
+      <div class="v2-cadastre-summary-container">
+        <strong>已套繪：${escapeHtml(section.name)} ${escapeHtml(formatParcel(number))} 地號</strong>
+        <span style="display:block;font-size:11px;color:#64748b;margin-top:2px;">國土測繪圖資已定位套繪。點擊地圖上的框線或下方按鈕可導航或收藏。</span>
+
+        <div class="v2-cadastre-popup-tabs" style="margin:8px 0 6px 0;">
+          <button type="button" class="v2-cadastre-popup-tab-btn is-active" data-tab="info" onclick="window.switchCadastrePopupTab(this, 'info')">📋 土地資訊</button>
+          <button type="button" class="v2-cadastre-popup-tab-btn" data-tab="landuse" onclick="window.switchCadastrePopupTab(this, 'landuse')">🌱 國土利用 ${historyCount > 0 ? `(${historyCount})` : ""}</button>
+        </div>
+
+        <div class="v2-cadastre-popup-tab-pane" data-tab-pane="info" style="display:block;">
+          <dl>
+            <dt>縣市</dt><dd>${escapeHtml(city?.name || "臺南市")}</dd>
+            <dt>行政區</dt><dd>${escapeHtml(town.name)}</dd>
+            <dt>地段</dt><dd>${escapeHtml(section.name)}（${escapeHtml(section.code)}）</dd>
+            <dt>事務所</dt><dd>${escapeHtml(meta.officeStr)}</dd>
+            <dt>地號</dt><dd>${escapeHtml(formatParcel(number))}</dd>
+            ${meta.areaStr ? `<dt>面積</dt><dd>${escapeHtml(meta.areaStr)}</dd>` : ""}
+            ${meta.zoningStr ? `<dt>使用分區</dt><dd>${escapeHtml(meta.zoningStr)}</dd>` : ""}
+            ${Number.isFinite(valNum) && valNum > 0 ? `<dt>公告現值</dt><dd>${valNum.toLocaleString("zh-TW")} 元/㎡</dd>` : ""}
+            ${Number.isFinite(priceNum) && priceNum > 0 ? `<dt>申報地價</dt><dd>${priceNum.toLocaleString("zh-TW")} 元/㎡</dd>` : ""}
+            ${meta.dateStr ? `<dt>登記日期</dt><dd>${escapeHtml(meta.dateStr)}</dd>` : ""}
+            <dt>權利人</dt><dd style="font-weight:700;color:#0f766e;">${escapeHtml(ownerDisplay)}</dd>
+            <dt>經緯度範圍</dt><dd class="v2-cadastre-extent">${escapeHtml(extentText)}</dd>
+          </dl>
+        </div>
+
+        <div class="v2-cadastre-popup-tab-pane" data-tab-pane="landuse" style="display:none;">
+          <div style="font-size:11px;color:#64748b;margin-bottom:4px;">坐標點歷年現況調查結果：</div>
+          ${historyTableHtml}
+        </div>
+
+        <div class="v2-cadastre-result-actions" style="display:flex;gap:8px;margin-top:8px;">
+          ${navUrl ? `<a class="v2-cadastre-action" href="${navUrl}" target="_blank" rel="noopener" style="flex:1;text-decoration:none;font-size:12px;min-height:34px;display:flex;align-items:center;justify-content:center;">🗺️ 導航</a>` : ""}
+          <button type="button" class="v2-cadastre-action is-secondary" data-cadastre-retain style="flex:1;font-size:12px;min-height:34px;cursor:pointer;">⭐ 收藏</button>
+        </div>
+      </div>
+    `;
     controls.result.hidden = false;
   }
 
-  function drawImageOverlay(payload, town, section, number) {
+  function drawImageOverlay(payload, town, section, number, city = state.city) {
     const map = getMap();
-    if (!map || !window.L) throw new Error("地圖尚未完成初始化。" );
+    if (!map || !window.L) throw new Error("地圖尚未完成初始化。");
     const layers = imageLayers(payload);
-    if (!layers.length) throw new Error("國土測繪服務未回傳可套繪的圖片圖層。" );
+    if (!layers.length) throw new Error("國土測繪服務未回傳可套繪的圖片圖層。");
     clearOverlay({ keepStatus: true });
     const paneName = "cadastrePaneV2";
     if (!map.getPane(paneName)) {
       map.createPane(paneName);
     }
     map.getPane(paneName).style.zIndex = "450";
-    map.getPane(paneName).style.pointerEvents = "none";
+    map.getPane(paneName).style.pointerEvents = "auto";
+    const meta = extractTaiwanMeta(payload, section);
     const group = L.featureGroup();
     const bounds = L.latLngBounds([]);
     layers.forEach(layer => {
       const [west, south, east, north] = layer.extent;
       const imageBounds = [[south, west], [north, east]];
       const source = layer.image.startsWith("data:") ? layer.image : `data:${layer.mimeType};base64,${layer.image}`;
-      L.imageOverlay(source, imageBounds, { pane: paneName, opacity: 0.82, interactive: false }).addTo(group);
+      L.imageOverlay(source, imageBounds, { pane: paneName, opacity: 0.88, interactive: false }).addTo(group);
       bounds.extend(L.latLngBounds(imageBounds));
+      const center = { lat: (south + north) / 2, lng: (west + east) / 2 };
+      const navUrl = googleNavigationUrl(center);
+      const popupHtml = buildCadastreTabbedPopupHtml({
+        city,
+        town,
+        section,
+        number,
+        officeStr: meta.officeStr,
+        navUrl,
+        areaStr: meta.areaStr,
+        zoningStr: meta.zoningStr,
+        declaredVal: meta.declaredVal,
+        declaredPrice: meta.declaredPrice,
+        dateStr: meta.dateStr,
+        ownerCategory: meta.ownerCategory,
+        userList: meta.userList,
+        landUseHistory: meta.landUseHistory,
+      });
+      const rect = L.rectangle(imageBounds, {
+        pane: paneName,
+        color: "#b45309",
+        weight: 2,
+        fillColor: "#f59e0b",
+        fillOpacity: 0.08,
+        interactive: true,
+      });
+      rect.bindPopup(popupHtml);
+      rect.addTo(group);
     });
     group.addTo(map);
     state.overlayLayer = group;
-    if (bounds.isValid()) map.fitBounds(bounds, { padding: [32, 32], maxZoom: 20 });
-    showImageResult(layers, town, section, number);
+    currentCadastreData = { city, town, section, number, payload, source: "taiwan" };
+    currentCadastrePayload = payload;
+    showImageResult(layers, city, town, section, number, payload);
+    if (bounds.isValid()) {
+      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 19 });
+      const openTargetPopup = () => {
+        if (state.overlayLayer !== group || !map.hasLayer(group)) return;
+        const rectLayer = group.getLayers().find(l => typeof l.getPopup === "function" && l.getPopup());
+        if (rectLayer && !rectLayer.isPopupOpen?.()) rectLayer.openPopup();
+      };
+      map.once("moveend", openTargetPopup);
+      window.setTimeout(openTargetPopup, 450);
+    }
   }
 
   function geoJsonCollection(payload) {
@@ -583,7 +1074,7 @@
     const evolution = resolutionText(resolution);
     controls.result.innerHTML = `<strong>已套繪：${escapeHtml(sectionName)} ${escapeHtml(parcel)} 地號</strong><span>${evolution ? escapeHtml(evolution) : "地籍範圍已顯示在目前地圖上。點擊地圖上的範圍彈窗可保留。"}</span><dl class="v2-cadastre-summary"><dt>縣市</dt><dd>臺南市</dd><dt>鄉鎮市區</dt><dd>${escapeHtml(featureTown)}</dd><dt>地段</dt><dd>${escapeHtml(sectionName)}（${escapeHtml(sectionCode)}）</dd><dt>地號</dt><dd>${escapeHtml(parcel)}${parcelNo8 ? `（${escapeHtml(parcelNo8)}）` : ""}</dd>${evolution ? `<dt>資料演進</dt><dd>${escapeHtml(evolution)}</dd>` : ""}${area ? `<dt>面積</dt><dd>${escapeHtml(formatCadastreValue({ key: "AREA" }, area))}</dd>` : ""}${landUse ? `<dt>登記原因</dt><dd>${escapeHtml(landUse)}</dd>` : ""}</dl><details class="v2-cadastre-details" open><summary>完整地籍屬性</summary><dl class="v2-cadastre-detail-list">${detailRowsHtml(feature)}</dl></details>`;
     controls.result.hidden = false;
-    currentCadastreData = { town, section, number, feature, resolution };
+    currentCadastreData = { city: state.city, town, section, number, feature, resolution, source: "tainan" };
   }
 
   let currentCadastrePayload = null;
@@ -617,9 +1108,9 @@
     window.setTimeout(() => firstFeatureLayer?.openPopup(), 350);
   }
 
-  function drawParcelOverlay(payload, town, section, number) {
-    if (adapterMode() === "image" || payload?.type === "imageLayers" || Array.isArray(payload?.imageLayers) || Array.isArray(payload?.layers)) {
-      drawImageOverlay(payload, town, section, number);
+  function drawParcelOverlay(payload, town, section, number, city = state.city) {
+    if (state.source === "taiwan" || adapterMode() === "image" || payload?.type === "imageLayers" || Array.isArray(payload?.imageLayers) || Array.isArray(payload?.layers)) {
+      drawImageOverlay(payload, town, section, number, city);
       return;
     }
     drawGeoJsonOverlay(payload, town, section, number);
@@ -627,12 +1118,13 @@
 
   async function submit(event) {
     event.preventDefault();
-    const city = state.city;
+    setFallbackVisible(false);
+    const city = state.source === "taiwan" ? (getCityByCode(controls.city?.value) || state.city) : (getTainanCity() || state.city);
     const town = selectedTown();
     const section = selectedSection(town);
     const number = parcelNo8(controls.parcel?.value);
     if (!city) {
-      setStatus("臺南市地籍下拉清單尚未載入，請稍後再試。", { error: true });
+      setStatus("地籍下拉清單尚未載入，請稍後再試。", { error: true });
       return;
     }
     if (!town) {
@@ -648,6 +1140,34 @@
     if (!number) {
       setStatus("請輸入地號，例如 10、10-1 或 00000010。", { error: true });
       controls.parcel?.focus();
+      return;
+    }
+    if (state.source === "taiwan") {
+      if (!section.office) {
+        setStatus("此地段缺少地政事務所代碼，無法以全臺地籍查詢，請改用其他地段或切換至臺南地籍。", { error: true });
+        return;
+      }
+      const requestSequence = ++state.requestSequence;
+      clearOverlay({ keepStatus: true });
+      setBusy(true);
+      setStatus("查詢全臺地籍圖資並套繪中…", { loading: true });
+      try {
+        const payload = await requestParcelTaiwan({
+          city: city.code,
+          office: section.office,
+          sect: section.code,
+          number,
+        });
+        if (requestSequence !== state.requestSequence) return;
+        drawImageOverlay(payload, town, section, number, city);
+        setStatus("已完成全臺地籍圖資套繪。");
+        setPanelOpen(false);
+      } catch (error) {
+        if (requestSequence !== state.requestSequence) return;
+        setStatus(String(error?.message || "全臺地籍查詢失敗。"), { error: true });
+      } finally {
+        if (requestSequence === state.requestSequence) setBusy(false);
+      }
       return;
     }
     const requestSequence = ++state.requestSequence;
@@ -666,7 +1186,7 @@
         number,
       });
       if (requestSequence !== state.requestSequence) return;
-      drawParcelOverlay(payload, town, section, number);
+      drawParcelOverlay(payload, town, section, number, city);
       const resolution = parcelResolution(payload);
       setStatus(imageMode
         ? "已完成國土測繪圖片套繪。"
@@ -675,6 +1195,7 @@
     } catch (error) {
       if (requestSequence !== state.requestSequence) return;
       setStatus(String(error?.message || "地籍查詢失敗。"), { error: true });
+      if (section.office) setFallbackVisible(true);
     } finally {
       if (requestSequence === state.requestSequence) setBusy(false);
     }
@@ -702,7 +1223,8 @@
       return;
     }
     list.innerHTML = cadastreBookmarks.map(b => {
-      const fullTitle = `${b.town} ${b.sectionName} ${formatParcel(b.number)}`;
+      const showCityPrefix = b.cityName && b.cityName !== "臺南市" && b.cityName !== "台南市";
+      const fullTitle = `${showCityPrefix ? `${b.cityName} ` : ""}${b.town} ${b.sectionName} ${formatParcel(b.number)}`;
       const hidden = b.visible === false;
       return `
       <div class="v2-bookmark-item${hidden ? " is-hidden" : ""}" data-id="${escapeHtml(b.id)}">
@@ -741,18 +1263,33 @@
             L.imageOverlay(source, bounds, { pane: paneName, opacity: 0.85, interactive: false }).addTo(group);
             const center = { lat: (south + north) / 2, lng: (west + east) / 2 };
             const navUrl = googleNavigationUrl(center);
-            const navBtn = navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener" style="margin-right:6px;">🗺️ 導航</a>` : "";
-            const cityTown = [b.cityName || b.city || "", b.town || ""].filter(Boolean).join(" ");
-            const areaHtml = b.area ? `<br><span>面積：${escapeHtml(Number(b.area).toLocaleString("zh-TW"))} ㎡</span>` : "";
+            const meta = extractTaiwanMeta(b, { office: b.office });
             const rect = L.rectangle(bounds, {
               pane: paneName,
               color: "#b45309",
-              fillColor: "#fbbf24",
-              fillOpacity: 0.12,
+              fillColor: "#f59e0b",
+              fillOpacity: 0.08,
               weight: 2,
               interactive: true,
             });
-            rect.bindPopup(`<div class="v2-cadastre-popup"><strong>${escapeHtml(b.sectionName || "")} ${escapeHtml(formatParcel(b.number))}</strong><br>${escapeHtml(cityTown)} · ${escapeHtml(b.section || "")}${areaHtml}<div class="v2-cadastre-popup-actions" style="margin-top:8px;">${navBtn}<button type="button" data-cadastre-bookmark-hide="${escapeHtml(b.id)}" style="background:#f8fafc;color:#64748b;border:1px solid #cbd5e1;border-radius:5px;min-height:28px;padding:4px 8px;font-weight:800;cursor:pointer;">🙈 隱藏</button></div></div>`);
+            rect.bindPopup(buildCadastreTabbedPopupHtml({
+              city: b.cityName || b.city || "臺南市",
+              town: b.town || "",
+              section: { name: b.sectionName || "", code: b.section || "", office: b.office || "" },
+              number: b.number,
+              officeStr: meta.officeStr,
+              navUrl,
+              areaStr: meta.areaStr,
+              zoningStr: meta.zoningStr,
+              declaredVal: meta.declaredVal,
+              declaredPrice: meta.declaredPrice,
+              dateStr: meta.dateStr,
+              ownerCategory: meta.ownerCategory,
+              userList: meta.userList,
+              landUseHistory: meta.landUseHistory,
+              isBookmark: true,
+              bookmarkId: b.id,
+            }));
             rect.addTo(group);
           });
           if (group.getLayers().length) {
@@ -778,13 +1315,56 @@
       } catch {}
     });
   }
-  function addCadastreBookmark(town, section, number, payload) {
+  function addCadastreBookmark(city, town, section, number, payload) {
     try {
-      const exists = cadastreBookmarks.some(b => b.townCode === town.code && b.section === section.code && b.number === number);
+      const cityCode = city?.code || fixedCityCode;
+      const cityName = city?.name || "臺南市";
+      const exists = cadastreBookmarks.some(b => (b.cityCode || fixedCityCode) === cityCode && b.townCode === town.code && b.section === section.code && b.number === number);
       if (exists) { showToast(`已收藏過 ${section.name} ${formatParcel(number)}`, "dup"); return; }
-      const geojson = geoJsonCollection(payload);
-      const id = `${town.code}_${section.code}_${number}_${Date.now()}`;
-      cadastreBookmarks.push({ id, town: town.name, townCode: town.code, section: section.code, sectionName: section.name, number, geojson, visible: true, createdAt: new Date().toISOString() });
+      const id = `${cityCode}_${town.code}_${section.code}_${number}_${Date.now()}`;
+      const layers = imageLayers(payload);
+      if (layers.length) {
+        const meta = extractTaiwanMeta(payload, section);
+        cadastreBookmarks.push({
+          id,
+          city: cityName,
+          cityName,
+          cityCode,
+          town: town.name,
+          townCode: town.code,
+          section: section.code,
+          sectionName: section.name,
+          office: meta.officeStr !== "--" ? meta.officeStr : (section.office || ""),
+          number,
+          area: meta.area,
+          zone: meta.zone,
+          landUse: meta.landUse,
+          declaredValue: meta.declaredVal,
+          declaredPrice: meta.declaredPrice,
+          regDate: meta.regDate,
+          ownerCategory: meta.ownerCategory,
+          userList: meta.userList,
+          landUseHistory: meta.landUseHistory,
+          imageLayers: layers,
+          visible: true,
+          createdAt: new Date().toISOString(),
+        });
+      } else {
+        const geojson = geoJsonCollection(payload);
+        cadastreBookmarks.push({
+          id,
+          cityName,
+          cityCode,
+          town: town.name,
+          townCode: town.code,
+          section: section.code,
+          sectionName: section.name,
+          number,
+          geojson,
+          visible: true,
+          createdAt: new Date().toISOString(),
+        });
+      }
       saveCadastreBookmarks();
       renderCadastreBookmarks();
       showToast(`已收藏 ${section.name} ${formatParcel(number)}`);
@@ -868,10 +1448,12 @@
     cadastreListEl?.addEventListener("mouseleave", (e) => {
       const item = e.target.closest(".v2-bookmark-item");
       if (!item) return;
+      const bm = cadastreBookmarks.find(b => b.id === item.dataset.id);
+      const baseOpacity = Array.isArray(bm?.imageLayers) && bm.imageLayers.length ? 0.08 : 0.28;
       const layer = cadastreBookmarkLayers.get(item.dataset.id);
       if (layer) {
-        if (typeof layer.setStyle === "function") layer.setStyle({ fillOpacity: 0.28, weight: 3 });
-        else layer.eachLayer?.(l => typeof l.setStyle === "function" && l.setStyle({ fillOpacity: 0.28, weight: 3 }));
+        if (typeof layer.setStyle === "function") layer.setStyle({ fillOpacity: baseOpacity, weight: 2 });
+        else layer.eachLayer?.(l => typeof l.setStyle === "function" && l.setStyle({ fillOpacity: baseOpacity, weight: 2 }));
       }
     }, true);
     document.getElementById("v2CadastreBookmarksToggle")?.addEventListener("click", () => {
@@ -923,10 +1505,33 @@
 
   function bindEvents() {
     bindBookmarkTabs();
+    controls.sourceTabs?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-cadastre-source]");
+      if (!btn) return;
+      const targetSource = btn.dataset.cadastreSource;
+      if (targetSource === state.source) return;
+      prepareNextQuery();
+      setCadastreSource(targetSource);
+    });
+    controls.fallbackBtn?.addEventListener("click", () => {
+      setFallbackVisible(false);
+      setCadastreSource("taiwan", { persist: true, silent: true });
+      if (typeof controls.form?.requestSubmit === "function") {
+        controls.form.requestSubmit();
+      } else {
+        submit(new Event("submit", { cancelable: true }));
+      }
+    });
+    controls.city?.addEventListener("change", () => {
+      prepareNextQuery();
+      const city = getCityByCode(controls.city?.value);
+      populateTownsForCity(city);
+      if (city) setStatus(`已選擇「${city.name}」；請選擇鄉鎮市區後輸入地段關鍵字。`);
+    });
     document.addEventListener("click", (e) => {
-      if (!e.target.closest("[data-cadastre-retain-popup]")) return;
+      if (!e.target.closest("[data-cadastre-retain-popup]") && !e.target.closest("[data-cadastre-retain]")) return;
       if (!currentCadastreData || !currentCadastrePayload) { setStatus("無可保留的資料", { error: true }); return; }
-      addCadastreBookmark(currentCadastreData.town, currentCadastreData.section, currentCadastreData.number, currentCadastrePayload);
+      addCadastreBookmark(currentCadastreData.city || state.city, currentCadastreData.town, currentCadastreData.section, currentCadastreData.number, currentCadastrePayload);
     });
     document.addEventListener("click", (e) => {
       if (!controls.panel?.classList.contains("is-open")) return;
@@ -1030,6 +1635,7 @@
       setStatus("地圖尚未完成初始化，請重新整理後再試。", { error: true });
       return;
     }
+    syncSourceUi();
     bindEvents();
     renderCadastreBookmarks();
     const map = getMap();

@@ -11,8 +11,8 @@
     <link rel="apple-touch-icon" href="icon-192.png">
     <link rel="icon" type="image/png" href="icon-192.png">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
-    <link rel="stylesheet" href="cadastre.css" />
-    <link rel="stylesheet" href="batch-meter.css?v=2.8.48" />
+    <link rel="stylesheet" href="cadastre.css?v=2.8.49" />
+    <link rel="stylesheet" href="batch-meter.css?v=2.8.49" />
     <script type="module" src="./src/utils/cdn.js"></script>
 
     <link rel="stylesheet" href="./src/styles/main.css" />
@@ -213,11 +213,24 @@
           <button class="v2-tab-btn" data-tab="bookmarks" data-panel="cadastre" role="tab" aria-selected="false">⭐ 收藏 <span class="v2-tab-count" id="v2CadastreCount">0</span></button>
         </nav>
         <div class="v2-tab-pane is-active" data-pane="search" data-panel="cadastre">
-        <p class="v2-cadastre-description">固定查詢臺南市。地段可輸入關鍵字或從清單選取，再輸入地號即可套繪地籍範圍。</p>
+        <div id="v2CadastreSourceTabs" class="v2-cadastre-source-switch" role="tablist" aria-label="地籍資料來源">
+          <button type="button" class="v2-cadastre-source-btn is-active" data-cadastre-source="tainan" role="tab" aria-selected="true">
+            <span class="v2-cadastre-source-main">🏛️ 臺南地籍</span>
+            <span class="v2-cadastre-source-sub">向量・含重測</span>
+          </button>
+          <button type="button" class="v2-cadastre-source-btn" data-cadastre-source="taiwan" role="tab" aria-selected="false">
+            <span class="v2-cadastre-source-main">🇹🇼 全臺地籍</span>
+            <span class="v2-cadastre-source-sub">極速・含國土利用</span>
+          </button>
+        </div>
+        <p id="v2CadastreDesc" class="v2-cadastre-description">臺南市地政向量圖層，支援完整屬性與重測／合併前舊地號轉換。</p>
         <form id="v2CadastreForm" class="v2-cadastre-form" novalidate>
           <div class="v2-cadastre-field">
-            <span class="v2-cadastre-fixed-label">縣市</span>
-            <div class="v2-cadastre-fixed-value" aria-label="固定縣市：臺南市">臺南市 <span>固定</span></div>
+            <label id="v2CadastreCityLabel" for="v2CadastreCity">縣市</label>
+            <div id="v2CadastreCityFixed" class="v2-cadastre-fixed-value" aria-label="固定縣市：臺南市">臺南市 <span>固定</span></div>
+            <select id="v2CadastreCity" hidden disabled>
+              <option value="">載入縣市中…</option>
+            </select>
           </div>
           <div class="v2-cadastre-field">
             <label for="v2CadastreTown">鄉鎮市區</label>
@@ -247,6 +260,9 @@
           </div>
         </form>
         <p id="v2CadastreStatus" class="v2-cadastre-status" aria-live="polite"></p>
+        <div id="v2CadastreFallbackWrap" class="v2-cadastre-fallback-wrap" hidden>
+          <button id="v2CadastreFallbackBtn" class="v2-cadastre-fallback-btn" type="button">⚡ 改用「🇹🇼 全臺地籍」立即重查</button>
+        </div>
         <div id="v2CadastreResult" class="v2-cadastre-result" hidden></div>
         </div>
         <div class="v2-tab-pane" data-pane="bookmarks" data-panel="cadastre" hidden>
@@ -493,7 +509,7 @@
           <div id="batchMeterList" class="v2-batch-list"></div>
         </div>
 
-        <p class="v2-cadastre-disclaimer" style="margin-top:auto;padding-top:6px;">定位結果依公部門電子門牌與台電圖資反推，僅供工作查對與巡檢導航參考。 · <span style="font-weight:700;color:#0f766e;">v2.8.48</span></p>
+        <p class="v2-cadastre-disclaimer" style="margin-top:auto;padding-top:6px;">定位結果依公部門電子門牌與台電圖資反推，僅供工作查對與巡檢導航參考。 · <span style="font-weight:700;color:#0f766e;">v2.8.49</span></p>
       </div>
     </section>
 
@@ -867,13 +883,13 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
 
         <script src="panel-mutex.js"></script>
-        <script type="module" src="./src/main.js?v=2.8.48"></script>
-    <script src="cadastre-config.js"></script>
+        <script type="module" src="./src/main.js?v=2.8.49"></script>
+    <script src="cadastre-config.js?v=2.8.49"></script>
     <script src="src/utils/app-db.js"></script>
     <script src="src/utils/bookmark-db.js?v=2.6.3"></script>
-    <script src="cadastre.js"></script>
-    <script src="address-search.js?v=2.8.48"></script>
-    <script src="batch-meter.js?v=2.8.48"></script>
+    <script src="cadastre.js?v=2.8.49"></script>
+    <script src="address-search.js?v=2.8.49"></script>
+    <script src="batch-meter.js?v=2.8.49"></script>
     <script src="sync.js"></script>
     <script>
     /* 版本對帳：主程式 5 秒內沒開機（舊 JS 配新殼 / 載入失敗）就跳橫幅請重整，

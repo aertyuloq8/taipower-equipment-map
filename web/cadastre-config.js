@@ -7,3 +7,4 @@ window.CADASTRE_GAS_URL = "https://script.google.com/macros/s/AKfycbw5rYwcEBKZcv
 window.CADASTRE_GAS_SUPPORTED_CITY_CODES = ["D"];
 window.CADASTRE_GAS_MODE = "geojson";
 window.CADASTRE_DROPDOWN_DATA_URL = "../data/cadastral-dropdowns-tw.json";
+window.CADASTRE_TAIWAN_API_URL = "https://taipower-taiwan-map.vercel.app/api/cadastre";
