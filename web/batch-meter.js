@@ -1211,7 +1211,9 @@
   }
 
   async function gasJsonpDoorplate(queryAddr, rawAddr = "") {
-    const isVerifiedHit = (d) =>
+    const isExactHit = (d) =>
+      hasNonEmptyDoorplateResults(d) && hasExactFullDoorplateMatch(queryAddr, d.results);
+    const isParentHit = (d) =>
       hasNonEmptyDoorplateResults(d) && hasVerifiedDoorplateMatch(queryAddr, d.results);
 
     const variants = [];
@@ -1222,7 +1224,7 @@
 
     // 第 1 順位：乾淨無郵遞區號標準主門牌（台南市...）
     pushVariant(queryAddr);
-    // 第 2 順位：台 ↔ 臺 異體字交換（可繞開 GAS 單鍵誤快取與 NLSC 異體字索引差異）
+    // 第 2 順位：台 ↔ 臺 異體字交換（可繞開 NLSC 異體字索引差異，例如「台」僅回 154號之3、「臺」回完整含正門牌 154號）
     if (queryAddr.includes("台")) {
       pushVariant(queryAddr.replace(/台/g, "臺"));
     } else if (queryAddr.includes("臺")) {
@@ -1244,17 +1246,21 @@
     const timeouts = [12000, 10000, 8000];
     const delays = [0, 800, 500];
     let lastData = null;
+    let bestParentResults = [];
 
     for (let i = 0; i < tries.length; i++) {
       if (delays[i] > 0) await new Promise(r => setTimeout(r, delays[i]));
       const d = await gasJsonpDoorplateSingle(tries[i], timeouts[i]);
-      if (isVerifiedHit(d)) {
+      if (isExactHit(d)) {
         return { data: d, hadTransportError: false };
+      }
+      if (isParentHit(d)) {
+        bestParentResults = mergeDoorplateResults(bestParentResults, trimDoorplateResults(d.results));
       }
       if (d) lastData = d;
     }
 
-    // 第 2 階段救援：前 3 次 QuerySearch 皆未命中時，以國土測繪 AutoComplete（action=addr）
+    // 第 2 階段救援：前 3 次 QuerySearch 皆未達「完整門牌完全相符」時，以國土測繪 AutoComplete（action=addr）
     // 反查官方正式索引門牌字串，再回查 QuerySearch（並自動嘗試去「鄰」字串以繞開 NLSC 鄰別偏差）
     const acQueries = buildAutoCompleteQueries(queryAddr);
     for (let i = 0; i < acQueries.length; i++) {
@@ -1263,15 +1269,21 @@
       const officialAddr = pickBestAutoCompleteCandidate(queryAddr, acList);
       if (officialAddr) {
         const d1 = await gasJsonpDoorplateSingle(officialAddr, 10000);
-        if (isVerifiedHit(d1)) {
+        if (isExactHit(d1)) {
           return { data: d1, hadTransportError: false };
+        }
+        if (isParentHit(d1)) {
+          bestParentResults = mergeDoorplateResults(bestParentResults, trimDoorplateResults(d1.results));
         }
         if (d1) lastData = d1;
         if (/[０-９\d]+鄰/.test(officialAddr)) {
           const noLin = officialAddr.replace(/[０-９\d]+鄰/g, "");
           const d2 = await gasJsonpDoorplateSingle(noLin, 10000);
-          if (isVerifiedHit(d2)) {
+          if (isExactHit(d2)) {
             return { data: d2, hadTransportError: false };
+          }
+          if (isParentHit(d2)) {
+            bestParentResults = mergeDoorplateResults(bestParentResults, trimDoorplateResults(d2.results));
           }
           if (d2) lastData = d2;
         }
@@ -1279,6 +1291,10 @@
       }
     }
 
+    // 若國土測繪確實無正門牌、僅存在同母號子門牌，保留合併後之子門牌候選（交由上層 300m 檢核）
+    if (bestParentResults.length > 0) {
+      return { data: { ok: true, results: bestParentResults }, hadTransportError: false };
+    }
     return { data: lastData, hadTransportError: !isValidDoorplateResponse(lastData) };
   }
 
@@ -1301,9 +1317,9 @@
     return out;
   }
 
-  // 持久層門牌快取（v3 獨立 IndexedDB：修正左鎮/新市解析、里別相容檢查與 PUA 造字；自動刪除舊版 v1/v2）
+  // 持久層門牌快取（v4 獨立 IndexedDB：禁止僅命中子門牌即提早快取／結束，必須先嘗試「臺」與 AutoComplete；自動刪除舊版 v1/v2/v3）
   const DoorplateGeoCache = (() => {
-    const DB_NAME = "taipower_doorplate_cache_v3";
+    const DB_NAME = "taipower_doorplate_cache_v4";
     const DB_VERSION = 1;
     const STORE = "doorplates";
     const TTL_MS = 90 * 24 * 60 * 60 * 1000;
@@ -1314,6 +1330,7 @@
       if (typeof indexedDB !== "undefined" && indexedDB && typeof indexedDB.deleteDatabase === "function") {
         indexedDB.deleteDatabase("taipower_doorplate_cache_v1");
         indexedDB.deleteDatabase("taipower_doorplate_cache_v2");
+        indexedDB.deleteDatabase("taipower_doorplate_cache_v3");
       }
     } catch {}
 
@@ -1580,7 +1597,8 @@
     extractStreetOrVillage,
     isLandParcelAddress,
     findBestDoorplateMatch,
-    hasVerifiedDoorplateMatch
+    hasVerifiedDoorplateMatch,
+    hasExactFullDoorplateMatch
   };
 
   function extractCountyDistrict(addr) {
@@ -3779,10 +3797,13 @@
             for (const entry of chunk) {
               const item = resp.items[entry.queryAddr];
               const trimmed = (item && Array.isArray(item.results)) ? trimDoorplateResults(item.results) : [];
-              if (trimmed.length > 0 && hasVerifiedDoorplateMatch(entry.queryAddr, trimmed)) {
+              if (trimmed.length > 0 && hasExactFullDoorplateMatch(entry.queryAddr, trimmed)) {
                 doorplateCache.set(entry.cacheKey, trimmed);
                 idbWritePromises.push(DoorplateGeoCache.set(entry.cacheKey, trimmed));
                 prewarmedNetworkKeys.add(entry.cacheKey);
+              } else if (trimmed.length > 0 && hasVerifiedDoorplateMatch(entry.queryAddr, trimmed)) {
+                // 僅命中同母號子門牌（如 154號只回 154號之3）：交由 B2/C 續查「臺」與 AutoComplete 找正門牌，不誤計入限流空率
+                enqueueRetry(entry);
               } else {
                 // 絕不於批次階段將空結果或錯路結果記入快取／runMissSet
                 emptyInChunk++;
@@ -3850,12 +3871,12 @@
               for (const { entry, retryWord } of retryWordMap) {
                 const item = resp.items[retryWord] || resp.items[entry.queryAddr];
                 const trimmed = (item && Array.isArray(item.results)) ? trimDoorplateResults(item.results) : [];
-                if (trimmed.length > 0 && hasVerifiedDoorplateMatch(entry.queryAddr, trimmed)) {
+                if (trimmed.length > 0 && hasExactFullDoorplateMatch(entry.queryAddr, trimmed)) {
                   doorplateCache.set(entry.cacheKey, trimmed);
                   idbWritePromises.push(DoorplateGeoCache.set(entry.cacheKey, trimmed));
                   prewarmedNetworkKeys.add(entry.cacheKey);
                 }
-                // 補查仍空或錯路者依舊不寫入 runMissSet，交由階段 C 多變體單筆最終確認
+                // 補查仍僅子門牌、空值或錯路者交由階段 C 多變體（含「臺」與 AutoComplete）最終確認
               }
               retryDone += chunk.length;
               const pct = 60 + Math.min(15, Math.round((retryDone / batchEmptyRetryEntries.length) * 15));
