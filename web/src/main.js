@@ -69,7 +69,25 @@ window.__appBooted = true;
         const isOpen = !inspectionPanel.classList.contains("is-collapsed");
         panelToggle.setAttribute("aria-expanded", String(isOpen));
         panelToggle.classList.toggle("is-active", isOpen);
-        panelToggle.title = isOpen ? "收合面板" : "展開面板";
+        panelToggle.title = isOpen ? "收合巡檢面板" : "展開巡檢面板";
+      }
+
+      function syncEditAdvancedFold({ autoOpen = false, point = null } = {}) {
+        const fold = document.getElementById("editAdvancedFold");
+        const badge = document.getElementById("editAdvancedBadge");
+        const needCorr = !!document.getElementById("sidebar-correction-flag")?.checked;
+        const customIcon = !!document.getElementById("sidebar-icon-input")?.value?.trim();
+        const isManualPoint = Boolean(point && (!point.code || !point.name || point.name === "手動新增設備"));
+        const parts = [];
+        if (needCorr) parts.push("圖號不符");
+        if (customIcon) parts.push("自訂圖示");
+        if (badge) {
+          badge.textContent = parts.join("・");
+          badge.hidden = parts.length === 0;
+        }
+        if (fold && autoOpen) {
+          fold.open = Boolean(needCorr || customIcon || isManualPoint);
+        }
       }
 
       function syncMapSearchState() {
@@ -425,8 +443,9 @@ window.__appBooted = true;
         }).join("");
         document.getElementById("sidebar-icon-groups").innerHTML = groupsHtml;
 
-        document.getElementById('editScrollTopBtn').addEventListener('click', () => { document.getElementById('editFormScrollArea').scrollTo({ top: 0, behavior: 'smooth' }); });
-        document.getElementById('editScrollBotBtn').addEventListener('click', () => { const el = document.getElementById('editFormScrollArea'); el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); });
+        document.getElementById('editScrollTopBtn')?.addEventListener('click', () => { document.getElementById('editFormScrollArea').scrollTo({ top: 0, behavior: 'smooth' }); });
+        document.getElementById('editScrollBotBtn')?.addEventListener('click', () => { const el = document.getElementById('editFormScrollArea'); el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); });
+        document.getElementById('sidebarPeekMapBtn')?.addEventListener('click', () => setPanelCollapsed(true));
 
         // 桌機的拍照鈕跟相簿鈕開的是同一個檔案對話框（還只能單選），直接隱藏；手機保留直達相機
         function isMobilePhotoDevice() {
@@ -560,7 +579,7 @@ window.__appBooted = true;
               }
             };
             toolsFold.querySelectorAll("button").forEach(btn => {
-              if (btn.id === "driveBackupBtn" || btn.id === "driveRestoreBtn" || btn.id === "driveDeleteBtn") return;
+              if (["driveBackupBtn", "driveRestoreBtn", "driveDeleteBtn", "storageRefreshBtn", "requestPersistentStorageBtn", "cleanOrphanPhotosBtn"].includes(btn.id)) return;
               btn.addEventListener("click", () => {
                 const progress = document.getElementById("backupProgress");
                 setTimeout(() => {
@@ -1263,6 +1282,7 @@ window.__appBooted = true;
         document.querySelectorAll("#tabEdit .icon-chip-btn").forEach(btn => btn.classList.remove("is-selected"));
         beginEditPhotos(null);
         updateSidebarIconPreview();
+        syncEditAdvancedFold({ autoOpen: false });
       }
 
       async function discardEditChanges(onProceed) {
@@ -1336,6 +1356,7 @@ window.__appBooted = true;
         editDraftState.restored = true;
         renderEditPhotos();
         updateEditDraftUi();
+        syncEditAdvancedFold({ autoOpen: true, point });
         const scrollArea = document.getElementById("editFormScrollArea");
         if (scrollArea) scrollArea.scrollTop = Number(draft.scrollTop) || 0;
         setStatus("已恢復上次草稿，請確認後儲存");
@@ -2160,6 +2181,7 @@ window.__appBooted = true;
         });
 
         updateSidebarIconPreview();
+        syncEditAdvancedFold({ autoOpen: true, point });
         beginEditPhotos(existingRecord);
 
         switchTab('edit');
@@ -2270,7 +2292,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.50-tn";
+          verLink.textContent = "系統版本：v2.8.51-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -3543,19 +3565,45 @@ window.__appBooted = true;
           }
         }
 
+        const recordsQuery = (document.getElementById("recordsSearchInput")?.value || "").trim().toLowerCase();
+        const recordsUrgency = document.getElementById("recordsUrgencyFilter")?.value || "";
+        const isFilteringRecords = Boolean(recordsQuery || recordsUrgency);
+        const clearFilterBtn = document.getElementById("recordsFilterClearBtn");
+        if (clearFilterBtn) clearFilterBtn.hidden = !isFilteringRecords;
+
+        function recordMatchesFilter(r, folderName = "") {
+          if (!isFilteringRecords) return true;
+          if (recordsUrgency === "CORR") {
+            if (!r.needCorrection) return false;
+          } else if (recordsUrgency) {
+            if ((r.urgency || "C") !== recordsUrgency) return false;
+          }
+          if (!recordsQuery) return true;
+          const hay = [r.name, r.code, r.defect, r.correctCode, folderName].map(v => String(v || "").toLowerCase()).join(" ");
+          return hay.includes(recordsQuery);
+        }
+
         function buildFoldersHtml(parentId, depth) {
           let html = "";
           const children = state.folders.filter(f => f.parentId === parentId);
           children.forEach(folder => {
-            const directRecords = state.records.filter(r => r.folderId === folder.id);
+            const allDirectRecords = state.records.filter(r => r.folderId === folder.id);
+            const directRecords = isFilteringRecords
+              ? allDirectRecords.filter(r => recordMatchesFilter(r, folder.name))
+              : allDirectRecords.slice();
             directRecords.sort((a, b) => {
               const cmp = compareNatural(a.name || "", b.name || "");
               return cmp !== 0 ? cmp : compareNatural(a.code || "", b.code || "");
             });
+            const folderNameMatches = isFilteringRecords && !recordsUrgency && String(folder.name || "").toLowerCase().includes(recordsQuery);
+            const childrenHtmlFiltered = isFilteringRecords ? buildFoldersHtml(folder.id, depth + 1) : "";
+            if (isFilteringRecords && directRecords.length === 0 && !childrenHtmlFiltered && !folderNameMatches) {
+              return;
+            }
             const totalCountVal = getAllRecordsInFolder(folder.id).length;
             const directCount   = directRecords.length;
             const isHidden    = state.hiddenRecordFolders.has(folder.id);
-            const isExpanded  = state.expandedFolders.has(folder.id);
+            const isExpanded  = isFilteringRecords ? true : state.expandedFolders.has(folder.id);
             const isChecked   = state.selectedFolders.has(folder.id) ? "checked" : "";
             const allDirectSelected = directCount > 0 && directRecords.every(r => state.selectedRecords.has(r.id));
 
@@ -3589,7 +3637,8 @@ window.__appBooted = true;
             }
 
             let childrenHTML = "";
-            if (isExpanded) childrenHTML = buildFoldersHtml(folder.id, depth + 1);
+            if (isFilteringRecords) childrenHTML = childrenHtmlFiltered;
+            else if (isExpanded) childrenHTML = buildFoldersHtml(folder.id, depth + 1);
 
             const borderLeft  = depth > 0 ? "border-left:2px solid #cbd5e1;" : "";
             const marginLeft  = depth > 0 ? "10px" : "0px";
@@ -3628,7 +3677,7 @@ window.__appBooted = true;
 
         // ★ 收集孤兒記錄
         const validFolderIds = new Set(state.folders.map(f => f.id));
-        const orphanRecords = state.records.filter(r => !r.folderId || !validFolderIds.has(r.folderId));
+        const orphanRecords = state.records.filter(r => (!r.folderId || !validFolderIds.has(r.folderId)) && recordMatchesFilter(r, "未歸類"));
         let orphanHtml = "";
         if (orphanRecords.length > 0) {
           orphanHtml += `
@@ -3655,7 +3704,10 @@ window.__appBooted = true;
           orphanHtml += `</div>`;
         }
 
-        folderList.innerHTML = buildFoldersHtml(null, 0) + orphanHtml;
+        const renderedHtml = buildFoldersHtml(null, 0) + orphanHtml;
+        folderList.innerHTML = isFilteringRecords && !renderedHtml
+          ? `<div class="records-filter-empty">找不到符合條件的巡視紀錄</div>`
+          : renderedHtml;
       }
 
       // ==========================================
@@ -7623,6 +7675,7 @@ window.__appBooted = true;
             container.style.display = "none";
             input.value = "";
           }
+          syncEditAdvancedFold();
         }
 
         const gpsCodeButton = e.target.closest("#btn-fill-gps-code");
@@ -7690,6 +7743,7 @@ window.__appBooted = true;
           });
 
           updateSidebarIconPreview();
+          syncEditAdvancedFold();
           scheduleEditDraftSave();
           return;
         }
@@ -7698,6 +7752,7 @@ window.__appBooted = true;
           document.getElementById("sidebar-icon-input").value = "";
           document.querySelectorAll("#tabEdit .icon-chip-btn").forEach(btn => btn.classList.remove("is-selected"));
           updateSidebarIconPreview();
+          syncEditAdvancedFold();
           scheduleEditDraftSave();
           return;
         }
@@ -8658,12 +8713,21 @@ function renderDefectStats() {
         el.innerHTML = html;
       }
 
-      document.getElementById('scrollTopBtn').addEventListener('click', () => { document.querySelector('.folders-section').scrollTo({ top: 0, behavior: 'smooth' }); });
-      document.getElementById('scrollBotBtn').addEventListener('click', () => { const el = document.querySelector('.folders-section'); el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); });
-      document.getElementById('statsScrollTopBtn').addEventListener('click', () => { document.getElementById('defectStatsContent').scrollTo({ top: 0, behavior: 'smooth' }); });
-      document.getElementById('statsScrollBotBtn').addEventListener('click', () => { const el = document.getElementById('defectStatsContent'); el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); });
-      document.getElementById('photoScrollTopBtn').addEventListener('click', () => { document.querySelector('.photo-browser')?.scrollTo({ top: 0, behavior: 'smooth' }); });
-      document.getElementById('photoScrollBotBtn').addEventListener('click', () => { const el = document.querySelector('.photo-browser'); el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); });
+      document.getElementById('scrollTopBtn')?.addEventListener('click', () => { document.querySelector('.folders-section').scrollTo({ top: 0, behavior: 'smooth' }); });
+      document.getElementById('scrollBotBtn')?.addEventListener('click', () => { const el = document.querySelector('.folders-section'); el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); });
+      document.getElementById('statsScrollTopBtn')?.addEventListener('click', () => { document.getElementById('defectStatsContent').scrollTo({ top: 0, behavior: 'smooth' }); });
+      document.getElementById('statsScrollBotBtn')?.addEventListener('click', () => { const el = document.getElementById('defectStatsContent'); el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); });
+      document.getElementById('photoScrollTopBtn')?.addEventListener('click', () => { document.querySelector('.photo-browser')?.scrollTo({ top: 0, behavior: 'smooth' }); });
+      document.getElementById('photoScrollBotBtn')?.addEventListener('click', () => { const el = document.querySelector('.photo-browser'); el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); });
+      document.getElementById('recordsSearchInput')?.addEventListener('input', () => renderFolders());
+      document.getElementById('recordsUrgencyFilter')?.addEventListener('change', () => renderFolders());
+      document.getElementById('recordsFilterClearBtn')?.addEventListener('click', () => {
+        const s = document.getElementById('recordsSearchInput');
+        const u = document.getElementById('recordsUrgencyFilter');
+        if (s) s.value = '';
+        if (u) u.value = '';
+        renderFolders();
+      });
 
       function renderResults(items) {
         results.innerHTML = "";
