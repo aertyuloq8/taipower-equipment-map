@@ -976,6 +976,34 @@
         text-decoration: none;
         white-space: nowrap;
       }
+      .photo-viewer-stamp-toggle {
+        align-items: center;
+        background: #f8fafc;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        color: #64748b;
+        cursor: pointer;
+        display: inline-flex;
+        font-size: 12px;
+        font-weight: 800;
+        gap: 5px;
+        min-height: 36px;
+        padding: 6px 10px;
+        user-select: none;
+        white-space: nowrap;
+      }
+      .photo-viewer-stamp-toggle.is-checked {
+        background: #e6fffa;
+        border-color: var(--accent);
+        color: var(--accent-dark);
+      }
+      .photo-viewer-stamp-toggle input {
+        accent-color: var(--accent);
+        cursor: pointer;
+        height: 15px;
+        margin: 0;
+        width: 15px;
+      }
       .photo-viewer-share-card {
         background: var(--accent);
         border-color: var(--accent-dark);

@@ -1635,99 +1635,245 @@ window.__appBooted = true;
         return lines;
       }
 
+      const INSPECTION_CARD_STAMP_KEY = "taipower_inspection_card_stamp_v1";
+
+      function getInspectionCardShowStamp() {
+        try {
+          return localStorage.getItem(INSPECTION_CARD_STAMP_KEY) !== "0";
+        } catch {
+          return true;
+        }
+      }
+
+      function setInspectionCardShowStamp(show) {
+        const enabled = Boolean(show);
+        try {
+          localStorage.setItem(INSPECTION_CARD_STAMP_KEY, enabled ? "1" : "0");
+        } catch {}
+        const chk = document.getElementById("photoViewerStampToggle");
+        const lbl = document.getElementById("photoViewerStampToggleLabel");
+        if (chk) chk.checked = enabled;
+        if (lbl) lbl.classList.toggle("is-checked", enabled);
+      }
+
+      function drawCanvasRoundedRect(context, x, y, width, height, radius) {
+        const r = Math.min(radius, width / 2, height / 2);
+        context.beginPath();
+        context.moveTo(x + r, y);
+        context.arcTo(x + width, y, x + width, y + height, r);
+        context.arcTo(x + width, y + height, x, y + height, r);
+        context.arcTo(x, y + height, x, y, r);
+        context.arcTo(x, y, x + width, y, r);
+        context.closePath();
+      }
+
+      function formatCardCapturedTime(value) {
+        if (!value) return "";
+        const d = new Date(value);
+        if (Number.isNaN(d.getTime())) return String(value).trim();
+        const pad = n => String(n).padStart(2, "0");
+        return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      }
+
       // Build a self-contained image so mobile sharing includes the needed inspection context instead of a page link.
-      async function createInspectionShareCard() {
+      async function createInspectionShareCard(options = {}) {
         if (!photoViewerPhoto?.id) throw new Error("尚未選擇照片");
         const blob = await getPhotoBlob(photoViewerPhoto.id, photoViewerPhoto);
         if (!blob) throw new Error("找不到目前開啟的照片");
 
         const image = await loadImageFromBlob(blob);
         const record = photoViewerRecord || {};
-        // 版型對齊 ZIP 網頁版列印卡（.inspection-card @media print）：
-        // 白底滿版，標頭／照片／明細上下相接，照片滿版無側邊留白
+        const includeStamp = options.includeStamp !== undefined
+          ? Boolean(options.includeStamp)
+          : getInspectionCardShowStamp();
+        const urgencyRaw = String(record.urgency || "C").trim().toUpperCase();
+        const urgencyMap = {
+          A: { label: "A:緊急", bg: "#dc2626" },
+          B: { label: "B:一般", bg: "#d97706" },
+          C: { label: "C:較輕", bg: "#059669" },
+        };
+        const urgencyInfo = urgencyMap[urgencyRaw.charAt(0)] || urgencyMap.C;
+        const folderPath = typeof getFullFolderPath === "function" && record.folderId
+          ? String(getFullFolderPath(record.folderId) || "").trim()
+          : "";
+        const needCorrection = Boolean(record.needCorrection);
+        const correctCode = String(record.correctCode || "").trim();
+        const timeText = formatCardCapturedTime(photoViewerPhoto?.capturedAt);
+
+        // 版型對齊新版巡檢報告工作台（白底不遮圖，可選是否附「巡視｜改修」蓋章格）
         const width = 1200;
-        const SIDE = 40;
+        const SIDE = 36;
         const FRAME = 8;
         const DIVIDER = 2;
-        const BOTTOM = 32;
+        const BOTTOM = 26;
         const title = record.name || record.code || "巡檢紀錄";
         const photoW = width - FRAME * 2;
         const photoH = Math.max(1, Math.round(image.naturalHeight * (photoW / Math.max(1, image.naturalWidth))));
-        // 與 ZIP 網頁版巡檢卡同結構：左文案 + 右蓋章表格（巡視/改修）
+
         const FONT_TITLE = '700 34px "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif';
-        const FONT_DETAIL = '400 28px "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif';
-        const FONT_STAMP = '700 30px "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif';
-        const STAMP_W = 180, STAMP_LABEL_H = 46, STAMP_AREA_H = 110, STAMP_BORDER = 4;
+        const FONT_BADGE = '700 22px "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif';
+        const FONT_SUB_HEAD = '600 22px "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif';
+        const FONT_BANNER = '700 24px "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif';
+        const FONT_DETAIL = '700 28px "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif';
+        const FONT_META = '500 22px "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif';
+        const FONT_STAMP = '700 28px "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif';
+
+        const STAMP_W = 176, STAMP_LABEL_H = 44, STAMP_AREA_H = 104, STAMP_BORDER = 4;
         const stampsWidth = STAMP_W * 2;
-        const textWidth = width - SIDE * 2 - stampsWidth - 32;
-        const details = [
-          `圖號：${record.code || "未填寫"}`,
-          `改善事項：${record.defect || "未填寫"}`,
-        ];
+        const textWidth = includeStamp ? (width - SIDE * 2 - stampsWidth - 32) : (width - SIDE * 2);
 
         const measureCanvas = document.createElement("canvas");
         const measure = measureCanvas.getContext("2d");
+
+        measure.font = FONT_BADGE;
+        const pillPadX = 18;
+        const pillH = 38;
+        const pillW = Math.ceil(measure.measureText(urgencyInfo.label).width) + pillPadX * 2;
+
         measure.font = FONT_TITLE;
-        const titleLines = wrapCanvasText(measure, title, width - SIDE * 2);
+        const titleMaxW = Math.max(200, width - SIDE * 2 - pillW - 20);
+        const titleLines = wrapCanvasText(measure, title, titleMaxW);
+
+        const headMetaParts = [];
+        if (folderPath) headMetaParts.push(`📁 ${folderPath}`);
+        headMetaParts.push(`圖號：${record.code || "未填寫"}`);
+        measure.font = FONT_SUB_HEAD;
+        const headMetaLines = wrapCanvasText(measure, headMetaParts.join("  ｜  "), width - SIDE * 2);
+
+        const headerHeight = 22 + titleLines.length * 42 + 8 + headMetaLines.length * 30 + 18;
+
+        const bannerText = needCorrection
+          ? (`⚠ 現場圖號座標不符` + (correctCode ? `    正確圖號：${correctCode}` : ""))
+          : "";
+        measure.font = FONT_BANNER;
+        const bannerLines = bannerText ? wrapCanvasText(measure, bannerText, width - SIDE * 2) : [];
+        const bannerHeight = bannerLines.length ? (14 + bannerLines.length * 34 + 14) : 0;
+
         measure.font = FONT_DETAIL;
-        const detailLines = details.flatMap(detail => wrapCanvasText(measure, detail, textWidth));
-        const headerHeight = 26 + titleLines.length * 42 + 22;
-        const textBlockHeight = 34 + detailLines.length * 42 + 26;
-        const stampsHeight = STAMP_LABEL_H + STAMP_AREA_H + STAMP_BORDER;
-        const detailHeight = Math.max(textBlockHeight, stampsHeight + 16);
+        const defectLines = wrapCanvasText(measure, `改善事項：${record.defect || "未填寫"}`, textWidth);
+
+        const footMetaParts = [`圖號：${record.code || "未填寫"}`];
+        if (timeText) footMetaParts.push(`拍攝：${timeText}`);
+        measure.font = FONT_META;
+        const footMetaLines = wrapCanvasText(measure, footMetaParts.join("  ｜  "), textWidth);
+
+        const textBlockHeight = 20 + defectLines.length * 40 + 10 + footMetaLines.length * 32 + 12;
+        const stampsHeight = includeStamp ? (STAMP_LABEL_H + STAMP_AREA_H + STAMP_BORDER) : 0;
+        const detailHeight = includeStamp ? Math.max(textBlockHeight, stampsHeight + 34) : textBlockHeight;
+
         const canvas = document.createElement("canvas");
         canvas.width = width;
-        canvas.height = headerHeight + FRAME + photoH + FRAME + DIVIDER + detailHeight + BOTTOM;
+        canvas.height = headerHeight + bannerHeight + FRAME + photoH + FRAME + DIVIDER + detailHeight + BOTTOM;
         const context = canvas.getContext("2d");
 
+        // 白底
         context.fillStyle = "#ffffff";
         context.fillRect(0, 0, canvas.width, canvas.height);
+
+        // 標頭背景
         context.fillStyle = "#087f8c";
         context.fillRect(0, 0, canvas.width, headerHeight);
+
+        // 標頭設備名
         context.fillStyle = "#ffffff";
         context.font = FONT_TITLE;
-        let titleY = 50;
+        context.textBaseline = "alphabetic";
+        let titleY = 54;
         titleLines.forEach(line => {
           context.fillText(line, SIDE, titleY);
           titleY += 42;
         });
 
+        // 右上角緩急徽章
+        const pillX = width - SIDE - pillW;
+        const pillY = 22;
+        drawCanvasRoundedRect(context, pillX, pillY, pillW, pillH, pillH / 2);
+        context.fillStyle = urgencyInfo.bg;
+        context.fill();
+        context.fillStyle = "#ffffff";
+        context.font = FONT_BADGE;
+        context.textAlign = "center";
+        context.textBaseline = "middle";
+        context.fillText(urgencyInfo.label, pillX + pillW / 2, pillY + pillH / 2 + 1);
+        context.textAlign = "left";
+        context.textBaseline = "alphabetic";
+
+        // 標頭次要資訊（目錄日期＋圖號）
+        context.fillStyle = "#e0f7fa";
+        context.font = FONT_SUB_HEAD;
+        let subY = 22 + titleLines.length * 42 + 28;
+        headMetaLines.forEach(line => {
+          context.fillText(line, SIDE, subY);
+          subY += 30;
+        });
+
+        // 圖資修正警示橫幅
+        let cursorY = headerHeight;
+        if (bannerLines.length) {
+          context.fillStyle = "#fffbeb";
+          context.fillRect(0, cursorY, canvas.width, bannerHeight);
+          context.fillStyle = "#fcd34d";
+          context.fillRect(0, cursorY + bannerHeight - 2, canvas.width, 2);
+          context.fillStyle = "#92400e";
+          context.font = FONT_BANNER;
+          let by = cursorY + 38;
+          bannerLines.forEach(line => {
+            context.fillText(line, SIDE, by);
+            by += 34;
+          });
+          cursorY += bannerHeight;
+        }
+
+        // 滿版照片（零遮擋）
         const imageX = FRAME;
-        const imageY = headerHeight + FRAME;
+        const imageY = cursorY + FRAME;
         context.drawImage(image, imageX, imageY, photoW, photoH);
 
+        // 分隔線
         const dividerY = imageY + photoH + FRAME;
         context.fillStyle = "#d9e1e8";
         context.fillRect(0, dividerY, canvas.width, DIVIDER);
 
+        // 底部明細區
         const detailY = dividerY + DIVIDER;
         context.fillStyle = "#17202a";
         context.font = FONT_DETAIL;
-        let textY = detailY + 18;
-        detailLines.forEach(line => {
+        let textY = detailY + 46;
+        defectLines.forEach(line => {
           context.fillText(line, SIDE, textY);
-          textY += 42;
+          textY += 40;
         });
-        // 蓋章表格（對齊網頁版 .stamp-boxes：巡視 / 改修）
-        const stampY = detailY;
-        const stampX = SIDE + textWidth + 32;
-        context.strokeStyle = "#333333";
-        context.lineWidth = STAMP_BORDER;
-        context.strokeRect(stampX, stampY, stampsWidth, STAMP_LABEL_H + STAMP_AREA_H);
-        context.beginPath();
-        context.moveTo(stampX + STAMP_W, stampY);
-        context.lineTo(stampX + STAMP_W, stampY + STAMP_LABEL_H + STAMP_AREA_H);
-        context.moveTo(stampX, stampY + STAMP_LABEL_H);
-        context.lineTo(stampX + STAMP_W, stampY + STAMP_LABEL_H);
-        context.moveTo(stampX + STAMP_W, stampY + STAMP_LABEL_H);
-        context.lineTo(stampX + stampsWidth, stampY + STAMP_LABEL_H);
-        context.stroke();
-        context.fillStyle = "#333333";
-        context.font = FONT_STAMP;
-        context.textAlign = "center";
-        context.fillText("巡視", stampX + STAMP_W / 2, stampY + 36);
-        context.fillText("改修", stampX + STAMP_W + STAMP_W / 2, stampY + 36);
-        context.textAlign = "left";
+        context.fillStyle = "#475569";
+        context.font = FONT_META;
+        textY += 2;
+        footMetaLines.forEach(line => {
+          context.fillText(line, SIDE, textY);
+          textY += 32;
+        });
+
+        // 選配「巡視｜改修」蓋章格
+        if (includeStamp) {
+          const totalStampH = STAMP_LABEL_H + STAMP_AREA_H;
+          const stampY = detailY + Math.max(18, Math.round((detailHeight - totalStampH) / 2));
+          const stampX = width - SIDE - stampsWidth;
+          context.strokeStyle = "#333333";
+          context.lineWidth = STAMP_BORDER;
+          context.strokeRect(stampX, stampY, stampsWidth, totalStampH);
+          context.beginPath();
+          context.moveTo(stampX + STAMP_W, stampY);
+          context.lineTo(stampX + STAMP_W, stampY + totalStampH);
+          context.moveTo(stampX, stampY + STAMP_LABEL_H);
+          context.lineTo(stampX + stampsWidth, stampY + STAMP_LABEL_H);
+          context.stroke();
+          context.fillStyle = "#333333";
+          context.font = FONT_STAMP;
+          context.textAlign = "center";
+          context.textBaseline = "middle";
+          context.fillText("巡視", stampX + STAMP_W / 2, stampY + STAMP_LABEL_H / 2 + 1);
+          context.fillText("改修", stampX + STAMP_W + STAMP_W / 2, stampY + STAMP_LABEL_H / 2 + 1);
+          context.textAlign = "left";
+          context.textBaseline = "alphabetic";
+        }
         return canvasToBlob(canvas, "image/png");
       }
 
@@ -1773,6 +1919,7 @@ window.__appBooted = true;
         document.getElementById("photoViewerShare").hidden = !canShareFiles;
         document.getElementById("photoViewerShareOriginal").hidden = !canShareFiles;
         document.getElementById("photoViewerDownloadCard").hidden = canShareFiles;
+        setInspectionCardShowStamp(getInspectionCardShowStamp());
       }
 
       async function downloadInspectionCardFromViewer() {
@@ -1810,6 +1957,13 @@ window.__appBooted = true;
       document.getElementById("photoViewerShare").addEventListener("click", shareInspectionCardFromViewer);
       document.getElementById("photoViewerShareOriginal").addEventListener("click", sharePhotoFromViewer);
       document.getElementById("photoViewerDownloadCard").addEventListener("click", downloadInspectionCardFromViewer);
+      const photoViewerStampToggle = document.getElementById("photoViewerStampToggle");
+      if (photoViewerStampToggle) {
+        setInspectionCardShowStamp(getInspectionCardShowStamp());
+        photoViewerStampToggle.addEventListener("change", (event) => {
+          setInspectionCardShowStamp(event.target.checked);
+        });
+      }
       document.getElementById("photoViewerZoomOut").addEventListener("click", () => changePhotoViewerZoom(-0.5));
       document.getElementById("photoViewerZoomReset").addEventListener("click", resetPhotoViewerZoom);
       document.getElementById("photoViewerZoomIn").addEventListener("click", () => changePhotoViewerZoom(0.5));
@@ -2356,7 +2510,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.60-tn";
+          verLink.textContent = "系統版本：v2.8.61-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
