@@ -1225,11 +1225,21 @@
 .v2-batch-patrol-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 3px;
+  min-height: 28px;
+  height: 28px;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: 5px;
+  font-family: inherit;
+  font-size: 11px;
   font-weight: 700;
+  line-height: 1.2;
   white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  box-sizing: border-box;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .v2-batch-patrol-pill.is-pending {
   background: #ecfeff;
@@ -1240,6 +1250,29 @@
   background: #f0fdf4;
   color: #15803d;
   border: 1px solid #bbf7d0;
+}
+.v2-batch-patrol-pill.is-pending.is-active {
+  background: #0284c7;
+  border-color: #0369a1;
+  color: #fff;
+}
+.v2-batch-patrol-pill.is-done.is-active {
+  background: #15803d;
+  border-color: #166534;
+  color: #fff;
+}
+.v2-batch-patrol-pill.is-active strong {
+  color: #fff;
+}
+@media (hover: hover) and (pointer: fine) {
+  .v2-batch-patrol-pill.is-pending:hover:not(.is-active) {
+    background: #cffafe;
+    border-color: #22d3ee;
+  }
+  .v2-batch-patrol-pill.is-done:hover:not(.is-active) {
+    background: #dcfce7;
+    border-color: #4ade80;
+  }
 }
 .v2-batch-patrol-toggle-btn {
   display: inline-flex;
@@ -2560,6 +2593,8 @@
   gap: 4px;
 }
 #v2BatchMeterPanel .v2-batch-patrol-pill {
+  min-height: 28px;
+  height: 28px;
   padding: 2px 5px;
   font-size: 10.5px;
 }

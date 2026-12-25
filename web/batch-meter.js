@@ -2319,7 +2319,8 @@
     bgLabelsHidden: true,   // 是否已隱藏底圖設備標籤
     activeFilters: {},      // 當前多條件篩選狀態: { [colKey]: Set([selectedValues]) }
     hideInspected: true,    // 是否隱藏已跑/已巡檢點位 (符合現場巡檢跑過隱藏之直覺體驗)
-    photoStatusFilter: "all", // 拍照狀態快速篩選: "all" | "no_photo" | "has_photo" | "today_photo"
+    patrolStatusFilter: "all", // 巡檢進度篩選: "all" | "pending" | "done" (可與 photoStatusFilter 疊加，支援「已跑＋未拍」)
+    photoStatusFilter: "all", // 拍照狀態快速篩選: "all" | "no_photo" | "has_photo" | "today_photo" | "not_found"
     quickSearchQuery: "",   // 批次清單單行快速搜尋關鍵字（支援免 "-" 搜電號）
     orphanPhotoCount: 0,    // 殘留幽靈個人相片數（不屬於當前清單且非 share_）
     orphanPhotoBytes: 0,    // 殘留幽靈個人相片總容量
@@ -2585,6 +2586,7 @@
     controls.downloadJsonBtn = document.getElementById("batchDownloadJsonBtn");
     controls.restoreJsonBtn = document.getElementById("batchRestoreJsonBtn");
     controls.jsonFileInput = document.getElementById("batchJsonFileInput");
+    controls.patrolFilterGroup = document.getElementById("batchPatrolFilterGroup");
     controls.photoFilterRow = document.getElementById("batchPhotoFilterRow");
     controls.photoStorageStat = document.getElementById("batchPhotoStorageStat");
     controls.quickSearchInput = document.getElementById("batchQuickSearchInput");
@@ -2818,16 +2820,40 @@
     if (rerender) applyBatchCardVisibility();
   }
 
+  function matchesPatrolStatusFilter(r) {
+    const pf = state.patrolStatusFilter || "all";
+    if (pf === "pending") return !r.inspected;
+    if (pf === "done") return Boolean(r.inspected);
+    return true;
+  }
+
+  function updatePatrolFilterUI() {
+    const active = state.patrolStatusFilter || "all";
+    const pendingBtn = document.getElementById("batchPatrolPendingBtn");
+    const doneBtn = document.getElementById("batchPatrolDoneBtn");
+    if (pendingBtn) {
+      const isAct = active === "pending";
+      pendingBtn.classList.toggle("is-active", isAct);
+      pendingBtn.setAttribute("aria-pressed", String(isAct));
+    }
+    if (doneBtn) {
+      const isAct = active === "done";
+      doneBtn.classList.toggle("is-active", isAct);
+      doneBtn.setAttribute("aria-pressed", String(isAct));
+    }
+  }
+
   function shouldHideRecordCard(r) {
     if (!r) return true;
     if (r.filteredOut) return true;
     const hasQuickSearch = Boolean(String(state.quickSearchQuery || "").trim());
     if (hasQuickSearch && !recordMatchesQuickSearch(r, state.quickSearchQuery)) return true;
+    if (!matchesPatrolStatusFilter(r)) return true;
     const pf = state.photoStatusFilter || "all";
     const cnt = r._photoCount || 0;
     if (pf === "no_photo") {
       if (cnt > 0) return true;
-      if (!hasQuickSearch && state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
+      if (!hasQuickSearch && state.patrolStatusFilter === "all" && state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
       return false;
     }
     if (pf === "has_photo") {
@@ -2839,7 +2865,7 @@
     if (pf === "not_found") {
       return !r.notFound;
     }
-    if (!hasQuickSearch && state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
+    if (!hasQuickSearch && state.patrolStatusFilter === "all" && state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
     return false;
   }
 
@@ -2851,8 +2877,9 @@
     const row = controls.photoFilterRow || document.getElementById("batchPhotoFilterRow");
     if (!row) return;
     const active = state.photoStatusFilter || "all";
-    const base = (state.records || []).filter(r => !r.filteredOut);
-    let noCount = 0, hasCount = 0, todayCount = 0, nfCount = 0;
+    const allUnfiltered = (state.records || []).filter(r => !r.filteredOut);
+    const base = allUnfiltered.filter(r => matchesPatrolStatusFilter(r));
+    let noCount = 0, hasCount = 0, todayCount = 0;
     base.forEach(r => {
       const cnt = r._photoCount || 0;
       if (cnt > 0) {
@@ -2861,8 +2888,8 @@
       } else {
         noCount++;
       }
-      if (r.notFound) nfCount++;
     });
+    const nfCount = allUnfiltered.filter(r => r.notFound).length;
     const elAll = document.getElementById("batchPfAll");
     const elNo = document.getElementById("batchPfNo");
     const elHas = document.getElementById("batchPfHas");
@@ -2960,21 +2987,23 @@
     const hasEditingHold = activeGroup.some(item => item.r._keepVisibleWhileEditing);
     const hasTempPeek = activeGroup.some(item => item.r._tempInspectPeek);
     if (hasOpenPopup || hasEditingHold || hasTempPeek) return false;
+    const patrolGroup = activeGroup.filter(item => matchesPatrolStatusFilter(item.r));
+    if (!patrolGroup.length) return true;
     const pf = state.photoStatusFilter || "all";
     if (pf === "has_photo") {
-      return !activeGroup.some(item => (item.r._photoCount || 0) > 0);
+      return !patrolGroup.some(item => (item.r._photoCount || 0) > 0);
     }
     if (pf === "today_photo") {
-      return !activeGroup.some(item => Boolean(item.r._hasTodayPhoto));
+      return !patrolGroup.some(item => Boolean(item.r._hasTodayPhoto));
     }
     if (pf === "not_found") {
-      return !activeGroup.some(item => Boolean(item.r.notFound));
+      return !patrolGroup.some(item => Boolean(item.r.notFound));
     }
     if (pf === "no_photo") {
-      return !activeGroup.some(item => (item.r._photoCount || 0) === 0 && !(state.hideInspected !== false && item.r.inspected));
+      return !patrolGroup.some(item => (item.r._photoCount || 0) === 0 && !(state.patrolStatusFilter === "all" && state.hideInspected !== false && item.r.inspected));
     }
-    if (state.hideInspected === false) return false;
-    return activeGroup.every(item => item.r.inspected);
+    if (state.patrolStatusFilter !== "all" || state.hideInspected === false) return false;
+    return patrolGroup.every(item => item.r.inspected);
   }
 
   function clearTempInspectPeeks(exceptUid = null) {
@@ -4207,7 +4236,9 @@
         } catch {}
       }
       state.records = geocodedRecords;
+      state.patrolStatusFilter = "all";
       state.photoStatusFilter = "all";
+      updatePatrolFilterUI();
     }
 
     state.activeFilters = {};
@@ -4383,6 +4414,57 @@
     `;
   }
 
+  // 統一產生單戶或多戶共用點位的 Popup HTML（首次渲染與群組刪除後重建共用）
+  function buildBatchMarkerPopupHtml(group) {
+    if (!group || !group.length) return "";
+    const isCluster = group.length > 1;
+    const primaryRec = group[0].r;
+    const primaryIdx = group[0].idx;
+    const lat = primaryRec.lat;
+    const lng = primaryRec.lng;
+    const hasDoorplate = group.some(item => item.r.locType === "doorplate");
+
+    if (!isCluster) {
+      return `
+        <div class="batch-popup-card" style="min-width:240px;line-height:1.5;font-size:12px;">
+          <div style="color:#334155;margin-bottom:5px;font-size:11px;">
+            ⚡ <strong>設備：</strong>${escapeHtml(primaryRec.pole || "--")} · 🗺️ <strong>圖號：</strong><code style="font-family:monospace;font-weight:700;color:#0f766e;">${escapeHtml(primaryRec.code || "--")}</code>
+          </div>
+          ${buildSingleMeterDetailHtml(primaryRec, primaryIdx)}
+        </div>
+      `;
+    }
+
+    const headTitle = hasDoorplate ? "🏠 同門牌/住址點位" : "⚡ 變壓器/桿位共用點位";
+    const headCountBadge = hasDoorplate ? `共 ${group.length} 戶電表` : `共 ${group.length} 只電表`;
+    const headSubInfo = hasDoorplate
+      ? `📍 <strong>門牌：</strong>${escapeHtml(group[0].r.addr || "--")}${primaryRec.pole ? ` · ⚡ <strong>設備：</strong>${escapeHtml(primaryRec.pole)}` : ""}`
+      : `⚡ <strong>設備：</strong>${escapeHtml(primaryRec.pole || "--")} · 🗺️ <strong>圖號：</strong><code style="font-family:monospace;font-weight:700;color:#0f766e;">${escapeHtml(primaryRec.code || "--")}</code>`;
+    const globalNavUrl = googleNavUrl(lat, lng);
+
+    return `
+      <div class="batch-popup-card" style="min-width:260px;max-width:320px;line-height:1.5;font-size:12px;">
+        <div class="batch-popup-cluster-head">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="color:#0f766e;font-size:13px;">${headTitle}</strong>
+            <span class="batch-popup-cluster-count">${headCountBadge}</span>
+          </div>
+          <div style="color:#475569;font-size:11px;margin-top:3px;">
+            ${headSubInfo}
+          </div>
+        </div>
+        <div style="max-height:240px;overflow-y:auto;padding-right:2px;display:flex;flex-direction:column;gap:6px;">
+          ${group.map(item => buildSingleMeterDetailHtml(item.r, item.idx)).join("")}
+        </div>
+        <div class="v2-cadastre-popup-actions" style="margin-top:8px;display:flex;gap:6px;">
+          <a class="popup-navigation-link" href="${globalNavUrl}" target="_blank" rel="noopener" style="flex:1;text-align:center;justify-content:center;">
+            🗺️ 導航
+          </a>
+        </div>
+      </div>
+    `;
+  }
+
   async function populateBatchPhotoBadges() {
     if (!window.BatchPhotoDB) return;
     try {
@@ -4474,51 +4556,8 @@
       // 2. 地圖醒目標籤 Tooltip (同座標整合顯示，延遲至實際需顯示時再綁定)
       marker._batchLabelHtml = buildBatchMarkerLabelHtml(group, dominantDistrict);
 
-      // 3. Popup 彈窗詳細卡片
-      let popupHtml = "";
-
-      if (!isCluster) {
-        popupHtml = `
-          <div class="batch-popup-card" style="min-width:240px;line-height:1.5;font-size:12px;">
-            <div style="color:#334155;margin-bottom:5px;font-size:11px;">
-              ⚡ <strong>設備：</strong>${escapeHtml(primaryRec.pole || "--")} · 🗺️ <strong>圖號：</strong><code style="font-family:monospace;font-weight:700;color:#0f766e;">${escapeHtml(primaryRec.code || "--")}</code>
-            </div>
-            ${buildSingleMeterDetailHtml(primaryRec, primaryIdx)}
-          </div>
-        `;
-      } else {
-        // 多戶共用同座標點位（同門牌透天大樓分表或同變壓器供電）
-        const headTitle = hasDoorplate ? "🏠 同門牌/住址點位" : "⚡ 變壓器/桿位共用點位";
-        const headCountBadge = hasDoorplate ? `共 ${group.length} 戶電表` : `共 ${group.length} 只電表`;
-        const headSubInfo = hasDoorplate
-          ? `📍 <strong>門牌：</strong>${escapeHtml(group[0].r.addr || "--")}${primaryRec.pole ? ` · ⚡ <strong>設備：</strong>${escapeHtml(primaryRec.pole)}` : ""}`
-          : `⚡ <strong>設備：</strong>${escapeHtml(primaryRec.pole || "--")} · 🗺️ <strong>圖號：</strong><code style="font-family:monospace;font-weight:700;color:#0f766e;">${escapeHtml(primaryRec.code || "--")}</code>`;
-
-        const globalNavUrl = googleNavUrl(lat, lng);
-        const globalNavText = "🗺️ 導航";
-
-        popupHtml = `
-          <div class="batch-popup-card" style="min-width:260px;max-width:320px;line-height:1.5;font-size:12px;">
-            <div class="batch-popup-cluster-head">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <strong style="color:#0f766e;font-size:13px;">${headTitle}</strong>
-                <span class="batch-popup-cluster-count">${headCountBadge}</span>
-              </div>
-              <div style="color:#475569;font-size:11px;margin-top:3px;">
-                ${headSubInfo}
-              </div>
-            </div>
-            <div style="max-height:240px;overflow-y:auto;padding-right:2px;display:flex;flex-direction:column;gap:6px;">
-              ${group.map(item => buildSingleMeterDetailHtml(item.r, item.idx)).join("")}
-            </div>
-            <div class="v2-cadastre-popup-actions" style="margin-top:8px;display:flex;gap:6px;">
-              <a class="popup-navigation-link" href="${globalNavUrl}" target="_blank" rel="noopener" style="flex:1;text-align:center;justify-content:center;">
-                ${globalNavText}
-              </a>
-            </div>
-          </div>
-        `;
-      }
+      // 3. Popup 彈窗詳細卡片（複用 buildBatchMarkerPopupHtml 確保群組刪除後內容同步更新）
+      const popupHtml = buildBatchMarkerPopupHtml(group);
 
       marker.bindPopup(popupHtml, { maxWidth: 320, maxHeight: 420, className: "batch-meter-popup" });
       // 注意：此處交由 Viewport Culling 依螢幕視野動態掛載至 state.layerGroup
@@ -5204,22 +5243,24 @@
       _batchPhotosByUidCache.set(uid, photos);
       updateSlotUI(uid, photos);
 
-      // 智慧連動判定：根據剩餘相片數自動判定是否已跑 (有照片皆為已跑，0張自動恢復為未跑)
+      // 智慧連動判定：僅於「有拍照」自動標記已跑，或「原本有照片 (>0張) → 刪光變 0 張」時才回復未跑；手動標記的已跑（原本即 0 張）絕不誤洗！
       const photoCount = photos.length;
       const todayKey = getTodayLocalDateKey();
       const rec = state.records.find(r => r.uid === uid);
       if (rec) {
+        const prevPhotoCount = Number(rec._photoCount) || 0;
         rec._photoCount = photoCount;
         rec._hasTodayPhoto = photos.some(p => getBatchPhotoDateKey(p) === todayKey);
         rec._photoBytes = photos.reduce((s, p) => s + (Number(p?.size || p?.blob?.size) || 0), 0);
         updateRecordMarkerLabel(rec);
         if (photoCount > 0 && !rec.inspected) {
           setRecordInspectedState(rec, true);
-        } else if (photoCount === 0 && rec.inspected) {
+        } else if (prevPhotoCount > 0 && photoCount === 0 && rec.inspected) {
           setRecordInspectedState(rec, false);
         } else {
           updateCardInspectedUI(rec);
           updateMarkerInspectedUI(rec);
+          updatePopupInspectedUI(rec);
         }
       }
       updatePhotoFilterUI();
@@ -9496,7 +9537,9 @@
 
       state.records = finalRecords;
       state.activeFilters = {};
+      state.patrolStatusFilter = "all";
       state.photoStatusFilter = "all";
+      updatePatrolFilterUI();
       clearQuickSearchInput(false);
       localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
       hideBackgroundPoleLabels();
@@ -9631,7 +9674,9 @@
     _batchListRenderedCount = 0;
     disconnectBatchListObserver();
     state.activeFilters = {};
+    state.patrolStatusFilter = "all";
     state.photoStatusFilter = "all";
+    updatePatrolFilterUI();
     clearQuickSearchInput(false);
     updateFilterStatusUI(0);
     updatePhotoFilterUI();
@@ -9825,10 +9870,20 @@
       const map = getMap();
       if (map && state.records.length > 0) {
         let switchedToShowAll = false;
+        let resetFilters = false;
         if (state.hideInspected !== false) {
           state.hideInspected = false;
           switchedToShowAll = true;
           updatePatrolToggleUI();
+        }
+        if (state.patrolStatusFilter !== "all" || state.photoStatusFilter !== "all") {
+          state.patrolStatusFilter = "all";
+          state.photoStatusFilter = "all";
+          resetFilters = true;
+          updatePatrolFilterUI();
+          updatePhotoFilterUI();
+        }
+        if (switchedToShowAll || resetFilters) {
           state.records.forEach(r => {
             r._keepVisibleWhileEditing = false;
             r._tempInspectPeek = false;
@@ -9838,7 +9893,7 @@
         }
         if (!state.showLabels) {
           toggleBatchLabels(true); // 點擊全體視野時自動還原批次標記
-        } else if (switchedToShowAll) {
+        } else if (switchedToShowAll || resetFilters) {
           updateBatchViewportCulling();
         }
         hideBackgroundPoleLabels(); // 總覽整批點位時一併隱藏底圖設備標籤，保持地圖清爽
@@ -9899,12 +9954,33 @@
         : "🧹 本機門牌定位快取目前為空");
     });
 
+    // 巡檢進度快速篩選（待跑 / 已跑，可與下方「未拍 / 已拍 / 今日」疊加）
+    controls.patrolFilterGroup?.addEventListener("click", (e) => {
+      const btn = e.target.closest?.(".v2-batch-patrol-pill[data-patrol-filter]");
+      if (!btn) return;
+      const target = btn.dataset.patrolFilter || "all";
+      const nextFilter = state.patrolStatusFilter === target ? "all" : target;
+      state.patrolStatusFilter = nextFilter;
+      if (nextFilter === "done" && state.photoStatusFilter === "not_found") {
+        state.photoStatusFilter = "all";
+      }
+      clearTempInspectPeeks();
+      updatePatrolFilterUI();
+      updatePhotoFilterUI();
+      applyBatchCardVisibility();
+      updateBatchViewportCulling();
+    });
+
     // 拍照狀態快速篩選膠囊
     controls.photoFilterRow?.addEventListener("click", (e) => {
       const btn = e.target.closest?.(".batch-photo-filter-pill");
       if (!btn) return;
       const nextFilter = btn.dataset.photoFilter || "all";
       state.photoStatusFilter = nextFilter;
+      if (nextFilter === "not_found" && state.patrolStatusFilter === "done") {
+        state.patrolStatusFilter = "all";
+        updatePatrolFilterUI();
+      }
       clearTempInspectPeeks();
       updatePhotoFilterUI();
       applyBatchCardVisibility();
@@ -10152,7 +10228,12 @@
       // --- 局部精準更新 (O(1)) 效能核心：直接更新對應 DOM 與 Marker，避免全量重繪 ---
   function updateCardInspectedUI(record) {
     const card = document.querySelector(`.v2-batch-item[data-meter-uid="${record.uid}"]`);
-    if (!card) return;
+    if (!card) {
+      if (!shouldHideRecordCard(record)) {
+        applyBatchCardVisibility();
+      }
+      return;
+    }
 
     if (record._keepVisibleWhileEditing && card.dataset.cardHydrated !== "1") {
       const idx = state.records.indexOf(record);
@@ -10289,7 +10370,8 @@
     record._keepVisibleWhileEditing = false;
     setRecordInspectedState(record, !record.inspected);
 
-    const hideSuffix = state.hideInspected ? " (已隱藏)" : "";
+    const actuallyHidden = record.inspected && state.hideInspected !== false && state.patrolStatusFilter !== "done";
+    const hideSuffix = actuallyHidden ? " (已隱藏)" : "";
     showToast(record.inspected ? `✓ 已標記 #${record.seqNo} 為已跑${hideSuffix}` : `👁️ 已復原 #${record.seqNo} 為待巡檢`);
   }
 
@@ -10313,6 +10395,10 @@
           state.layerGroup.removeLayer(removed.marker);
         } else {
           const primaryRec = group[0].r;
+          group.forEach(item => { item.r._clusterSize = group.length; });
+          if (typeof removed.marker.setPopupContent === "function") {
+            removed.marker.setPopupContent(buildBatchMarkerPopupHtml(group));
+          }
           const pin = removed.marker.getElement()?.querySelector(".batch-marker-pin-main");
           if (pin) pin.textContent = primaryRec.seqNo;
           const badge = removed.marker.getElement()?.querySelector(".batch-marker-pin-badge");
@@ -10320,6 +10406,8 @@
             if (group.length > 1) badge.textContent = `+${group.length - 1}`;
             else badge.remove();
           }
+          updateRecordMarkerLabel(primaryRec);
+          applyBatchMarkerDoneClass(removed.marker, group.every(g => g.r.inspected), true, group.some(g => g.r.notFound));
         }
       } else {
         state.layerGroup.removeLayer(removed.marker);
@@ -10345,6 +10433,8 @@
 
     localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(getCleanRecords()));
     updateSummaryBadges();
+    updatePhotoFilterUI();
+    updateBatchPhotoStorageStat();
     showToast(`已移除 #${removed.seqNo} 標記與相片`);
   }
 
@@ -10998,7 +11088,9 @@
       state.shareHash = "";
       state.shareTitle = "";
       state.shareCreatedAt = "";
+      state.patrolStatusFilter = "all";
       state.photoStatusFilter = "all";
+      updatePatrolFilterUI();
       clearQuickSearchInput(false);
 
       document.getElementById("batchShareBanner")?.remove();
@@ -11166,7 +11258,9 @@
         state.shareHash = targetShareHash;
         state.shareTitle = isV2Obj ? String(rawPayload.shareTitle || "").trim() : "";
         state.shareCreatedAt = isV2Obj ? String(rawPayload.createdAt || "").trim() : "";
+        state.patrolStatusFilter = "all";
         state.photoStatusFilter = "all";
+        updatePatrolFilterUI();
         clearQuickSearchInput(false);
         state.records = applyDeterministicShareUids(normalizeImportedRecords(rawRecords), state.shareHash);
 
@@ -11245,7 +11339,9 @@
       state.shareHash = hashString(raw);
       state.shareTitle = "";
       state.shareCreatedAt = "";
+      state.patrolStatusFilter = "all";
       state.photoStatusFilter = "all";
+      updatePatrolFilterUI();
       clearQuickSearchInput(false);
       state.records = applyDeterministicShareUids(records, state.shareHash);
 
