@@ -963,64 +963,88 @@
       .photo-viewer-actions [hidden] {
         display: none !important;
       }
-      .photo-viewer-action {
-        background: #f1f5f9;
-        border: 1px solid var(--line);
-        border-radius: 6px;
-        color: var(--accent-dark);
-        cursor: pointer;
-        font-size: 12px;
-        font-weight: 800;
-        min-height: 36px;
-        padding: 8px 10px;
-        text-decoration: none;
-        white-space: nowrap;
-      }
+      .photo-viewer-action,
+      .photo-viewer-download,
       .photo-viewer-stamp-toggle {
         align-items: center;
-        background: #f8fafc;
-        border: 1px solid var(--line);
+        box-sizing: border-box;
         border-radius: 6px;
-        color: #64748b;
         cursor: pointer;
         display: inline-flex;
         font-size: 12px;
         font-weight: 800;
-        gap: 5px;
+        height: 36px;
+        justify-content: center;
+        line-height: 1;
         min-height: 36px;
-        padding: 6px 10px;
-        user-select: none;
+        padding: 0 11px;
+        text-decoration: none;
         white-space: nowrap;
+      }
+      .photo-viewer-action {
+        background: #f1f5f9;
+        border: 1px solid var(--line);
+        color: var(--accent-dark);
+      }
+      .photo-viewer-stamp-toggle {
+        background: #f1f5f9;
+        border: 1px solid var(--line);
+        color: #475569;
+        gap: 6px;
+        position: relative;
+        transition: background 0.15s, border-color 0.15s, color 0.15s;
+        user-select: none;
+      }
+      .photo-viewer-stamp-toggle::before {
+        align-items: center;
+        background: #fff;
+        border: 1.5px solid #94a3b8;
+        border-radius: 4px;
+        box-sizing: border-box;
+        content: "";
+        display: inline-flex;
+        flex: 0 0 14px;
+        font-size: 10px;
+        font-weight: 900;
+        height: 14px;
+        justify-content: center;
+        line-height: 1;
+        width: 14px;
       }
       .photo-viewer-stamp-toggle.is-checked {
         background: #e6fffa;
         border-color: var(--accent);
         color: var(--accent-dark);
       }
+      .photo-viewer-stamp-toggle.is-checked::before {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+        content: "✓";
+      }
       .photo-viewer-stamp-toggle input {
-        accent-color: var(--accent);
-        cursor: pointer;
-        height: 15px;
+        border: 0;
+        height: 0;
         margin: 0;
-        width: 15px;
+        min-height: 0;
+        opacity: 0;
+        padding: 0;
+        pointer-events: none;
+        position: absolute;
+        width: 0;
       }
       .photo-viewer-share-card {
         background: var(--accent);
-        border-color: var(--accent-dark);
+        border: 1px solid var(--accent-dark);
         color: #fff;
       }
       .photo-viewer-share-card:hover { background: var(--accent-dark); }
       .photo-viewer-download {
         background: var(--accent);
-        border-radius: 6px;
+        border: 1px solid var(--accent-dark);
         color: #fff;
-        font-size: 13px;
-        font-weight: 800;
-        min-height: 36px;
-        padding: 8px 12px;
-        text-decoration: none;
-        white-space: nowrap;
       }
+      .photo-viewer-download:hover { background: var(--accent-dark); }
       .folder-list {
         flex-grow: 1;
         min-height: 0;
