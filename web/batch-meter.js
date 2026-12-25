@@ -3245,7 +3245,15 @@
       if (!group || !group.length) return;
       // 待 Leaflet 完成 popup 關閉狀態更新後，再自動收合已完成拍照或暫時檢視的點位與卡片
       setTimeout(() => {
-        group.forEach(item => {
+        // 僅處理仍存在於 state.records 中的有效項目，嚴防已移除電表的圖標復活
+        const liveGroup = (marker._batchClusterGroup || []).filter(item => state.records.includes(item.r));
+        if (!liveGroup.length) {
+          if (state.layerGroup?.hasLayer(marker)) {
+            state.layerGroup.removeLayer(marker);
+          }
+          return;
+        }
+        liveGroup.forEach(item => {
           item.r._tempInspectPeek = false;
           if (item.r._keepVisibleWhileEditing) {
             item.r._keepVisibleWhileEditing = false;
@@ -3253,7 +3261,7 @@
           }
         });
         syncBatchMarkerTooltip(marker);
-        updateMarkerInspectedUI(group[0].r);
+        updateMarkerInspectedUI(liveGroup[0].r);
       }, 0);
     });
   }
@@ -4398,7 +4406,7 @@
         ${buildBatchPhotoActionsHtml(r)}
         <!-- 每戶卡片底部專屬操作：已跑、找不到、導航、查地號與移除按鈕 (2×2 整齊排版) -->
         <div class="batch-popup-item-actions${parcelInfo ? ' has-cadastre' : ''}">
-          <button type="button" class="batch-popup-act-btn is-inspect ${r.inspected ? 'is-done' : ''}" data-act-uid="${r.uid}" onclick="event.stopPropagation(); window.__toggleBatchInspected?.('${r.uid}');" title="${r.inspected ? '點擊取消已跑並恢復顯示' : '標記此點已巡檢並隱藏'}">
+          <button type="button" class="batch-popup-act-btn is-inspect ${r.inspected ? 'is-done' : ''}" data-act-uid="${r.uid}" onclick="event.stopPropagation(); window.__toggleBatchInspected?.('${r.uid}', { confirm: true });" title="${r.inspected ? '點擊取消已跑並恢復顯示' : '標記此點已巡檢並隱藏'}">
             ${r.inspected ? '✓ 已跑(復原)' : '👁️ 標記已跑'}
           </button>
           <button type="button" class="batch-popup-act-btn is-not-found ${r.notFound ? 'is-active' : ''}" data-nf-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchNotFound?.('${escapeHtml(r.uid)}');" title="${r.notFound ? '點擊編輯或取消找不到標記' : '標記此點找不到（可加備註）'}">
@@ -4413,7 +4421,7 @@
             </button>
           ` : ''}
           ${!state.isReadOnlyShare ? `
-            <button type="button" class="batch-popup-act-btn is-del batch-remove-single-btn" data-remove-uid="${r.uid}" data-remove-idx="${idx}" onclick="event.stopPropagation(); window.__removeBatchMeter?.('${r.uid}');" title="從清單與地圖中移除此電表">
+            <button type="button" class="batch-popup-act-btn is-del batch-remove-single-btn" data-remove-uid="${r.uid}" data-remove-idx="${idx}" onclick="event.stopPropagation(); window.__removeBatchMeter?.('${r.uid}', { confirm: true });" title="從清單與地圖中移除此電表">
               🗑️ 移除
             </button>
           ` : ''}
@@ -4673,7 +4681,7 @@
             </a>
           ` : ""}
           ${!state.isReadOnlyShare ? `
-            <button type="button" class="batch-item-act-btn is-del batch-remove-single-btn" data-remove-uid="${escapeHtml(r.uid)}" data-remove-idx="${idx}" onclick="event.stopPropagation(); window.__removeBatchMeter?.('${escapeHtml(r.uid)}');" title="從清單與地圖中移除此電表">
+            <button type="button" class="batch-item-act-btn is-del batch-remove-single-btn" data-remove-uid="${escapeHtml(r.uid)}" data-remove-idx="${idx}" onclick="event.stopPropagation(); window.__removeBatchMeter?.('${escapeHtml(r.uid)}', { confirm: true });" title="從清單與地圖中移除此電表">
               🗑️
             </button>
           ` : ""}
@@ -10201,9 +10209,83 @@
   }
 
   // 標記已跑 / 找不到切換 (依永久 uid 鎖定)
-  window.__toggleBatchInspected = function(uid) { toggleRecordInspected(uid); };
+  function confirmToggleBatchInspected(uid) {
+    const record = state.records.find(r => r.uid === uid);
+    if (!record) return;
+    const custText = escapeHtml(formatCustNo(record.custNo) || "--");
+    const addrText = escapeHtml(record.addr || "--");
+    const willMarkDone = !record.inspected;
+    const willAutoHide = willMarkDone && state.hideInspected !== false && state.patrolStatusFilter !== "done";
+    const infoHtml = `<div style="font-size:13px;line-height:1.6;color:#1e293b;">
+      <div><strong>#${record.seqNo}</strong> 電號 <strong>${custText}</strong></div>
+      <div style="color:#475569;margin-top:2px;">📍 ${addrText}</div>
+      ${willMarkDone
+        ? `<div style="margin-top:8px;font-size:12px;color:#0f766e;">${willAutoHide ? "確定標記為「已跑」？標記後將自動從地圖隱藏，可於清單「已跑」頁籤找回復原。" : "確定將此電表標記為「已跑」？"}</div>`
+        : `<div style="margin-top:8px;font-size:12px;color:#475569;">確定取消「已跑」並復原為「待巡檢」？</div>`}
+    </div>`;
+
+    if (window.GlobalModal && window.GlobalModal.show) {
+      window.GlobalModal.show({
+        title: willMarkDone ? "確認標記已跑" : "確認復原待跑",
+        content: infoHtml,
+        type: "confirm",
+        confirmText: willMarkDone ? "✓ 確定標記已跑" : "👁️ 確定復原",
+        cancelText: "取消",
+        onConfirm: () => toggleRecordInspected(uid)
+      });
+    } else {
+      const msg = willMarkDone
+        ? `確定標記 #${record.seqNo}（${formatCustNo(record.custNo) || "--"}）為已跑？`
+        : `確定復原 #${record.seqNo}（${formatCustNo(record.custNo) || "--"}）為待巡檢？`;
+      if (window.confirm(msg)) toggleRecordInspected(uid);
+    }
+  }
+
+  function confirmRemoveBatchMeter(uid) {
+    if (state.isReadOnlyShare) {
+      showToast("此地圖為唯讀巡查模式，無法移除點位！", "dup");
+      return;
+    }
+    const record = state.records.find(r => r.uid === uid);
+    if (!record) return;
+    const custText = escapeHtml(formatCustNo(record.custNo) || "--");
+    const addrText = escapeHtml(record.addr || "--");
+    const photoCount = Number(record._photoCount) || 0;
+    const photoNote = photoCount > 0
+      ? `並一併刪除已拍攝的 <strong>${photoCount} 張現場照片</strong>`
+      : "若有拍攝現場照片亦會一併清除";
+    const infoHtml = `<div style="font-size:13px;line-height:1.6;color:#1e293b;">
+      <div><strong>#${record.seqNo}</strong> 電號 <strong>${custText}</strong></div>
+      <div style="color:#475569;margin-top:2px;">📍 ${addrText}</div>
+      <div style="margin-top:8px;background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:8px 10px;color:#991b1b;font-size:12px;">
+        將從批次清單與地圖永久移除，${photoNote}，移除後無法復原。
+      </div>
+    </div>`;
+
+    if (window.GlobalModal && window.GlobalModal.show) {
+      window.GlobalModal.show({
+        title: "⚠️ 確認移除此電表",
+        content: infoHtml,
+        type: "confirm",
+        confirmText: "🗑️ 確定移除",
+        cancelText: "取消",
+        onConfirm: () => removeRecordByUid(uid)
+      });
+    } else {
+      const msg = `確定永久移除 #${record.seqNo}（${formatCustNo(record.custNo) || "--"}）與相關現場照片？移除後無法復原。`;
+      if (window.confirm(msg)) removeRecordByUid(uid);
+    }
+  }
+
+  window.__toggleBatchInspected = function(uid, opts) {
+    if (opts && opts.confirm) confirmToggleBatchInspected(uid);
+    else toggleRecordInspected(uid);
+  };
   window.__toggleBatchNotFound = function(uid) { promptToggleRecordNotFound(uid); };
-  window.__removeBatchMeter = function(uid) { removeRecordByUid(uid); };
+  window.__removeBatchMeter = function(uid, opts) {
+    if (opts && opts.confirm) confirmRemoveBatchMeter(uid);
+    else removeRecordByUid(uid);
+  };
 
   window.__toggleBatchCardExpand = function(uid) {
     const card = document.querySelector(`.v2-batch-item[data-meter-uid="${uid}"]`);
@@ -10373,6 +10455,7 @@
   }
 
   function updateMarkerInspectedUI(record) {
+    if (!record || !state.records.includes(record)) return;
     if (!record.marker || !state.layerGroup) return;
 
     const group = record.marker._batchClusterGroup || [{ r: record }];
@@ -10424,34 +10507,42 @@
     if (idx === -1) return;
     const removed = state.records.splice(idx, 1)[0];
 
-    // 1. 局部移除地圖圖標
-    if (removed.marker && state.layerGroup) {
-      const group = removed.marker._batchClusterGroup;
-      if (group && group.length > 1) {
+    // 1. 局部移除地圖圖標（單戶或多戶皆須先移出 _batchClusterGroup，防止 popupclose 將已刪圖標復活）
+    const marker = removed.marker;
+    if (marker) {
+      const group = marker._batchClusterGroup;
+      if (Array.isArray(group)) {
         const gIdx = group.findIndex(g => g.r.uid === uid);
         if (gIdx !== -1) group.splice(gIdx, 1);
-        if (group.length === 0) {
-          state.layerGroup.removeLayer(removed.marker);
-        } else {
-          const primaryRec = group[0].r;
-          group.forEach(item => { item.r._clusterSize = group.length; });
-          if (typeof removed.marker.setPopupContent === "function") {
-            removed.marker.setPopupContent(buildBatchMarkerPopupHtml(group));
-          }
-          const pin = removed.marker.getElement()?.querySelector(".batch-marker-pin-main");
-          if (pin) pin.textContent = primaryRec.seqNo;
-          const badge = removed.marker.getElement()?.querySelector(".batch-marker-pin-badge");
-          if (badge) {
-            if (group.length > 1) badge.textContent = `+${group.length - 1}`;
-            else badge.remove();
-          }
-          updateRecordMarkerLabel(primaryRec);
-          applyBatchMarkerDoneClass(removed.marker, group.every(g => g.r.inspected), true, group.some(g => g.r.notFound));
+      }
+      if (Array.isArray(group) && group.length > 0) {
+        const primaryRec = group[0].r;
+        group.forEach(item => { item.r._clusterSize = group.length; });
+        if (typeof marker.setPopupContent === "function") {
+          marker.setPopupContent(buildBatchMarkerPopupHtml(group));
         }
+        const pin = marker.getElement()?.querySelector(".batch-marker-pin-main");
+        if (pin) pin.textContent = primaryRec.seqNo;
+        const badge = marker.getElement()?.querySelector(".batch-marker-pin-badge");
+        if (badge) {
+          if (group.length > 1) badge.textContent = `+${group.length - 1}`;
+          else badge.remove();
+        }
+        updateRecordMarkerLabel(primaryRec);
+        applyBatchMarkerDoneClass(marker, group.every(g => g.r.inspected), true, group.some(g => g.r.notFound));
       } else {
-        state.layerGroup.removeLayer(removed.marker);
+        marker._batchClusterGroup = [];
+        try { marker.closeTooltip?.(); } catch (e) {}
+        try { marker.unbindTooltip?.(); } catch (e) {}
+        try { marker.closePopup?.(); } catch (e) {}
+        try { marker.unbindPopup?.(); } catch (e) {}
+        if (state.layerGroup && state.layerGroup.hasLayer(marker)) {
+          state.layerGroup.removeLayer(marker);
+        }
+        try { marker.remove?.(); } catch (e) {}
       }
     }
+    removed.marker = null;
 
     // 2. 局部移除抽屜卡片
     const card = document.querySelector(`.v2-batch-item[data-meter-uid="${uid}"]`);
@@ -10474,6 +10565,8 @@
     updateSummaryBadges();
     updatePhotoFilterUI();
     updateBatchPhotoStorageStat();
+    updateBatchLabelFabVisibility();
+    updateBatchViewportCulling();
     showToast(`已移除 #${removed.seqNo} 標記與相片`);
   }
 
