@@ -150,9 +150,104 @@
     }
   });
 
+  // 手機直向底部抽屜：從頂部拖曳條或標題列往下滑動收合（與巡檢面板手感一致）
+  function isMobilePortraitSheet() {
+    return !!(
+      window.matchMedia &&
+      window.matchMedia("(max-width: 768px)").matches &&
+      !window.matchMedia("(max-height: 520px) and (orientation: landscape)").matches
+    );
+  }
+
+  function attachBottomSheetSwipe(panelId, closeBtnId, headSelector) {
+    const panel = document.getElementById(panelId);
+    if (!panel) return;
+    const targets = [
+      panel.querySelector(".panel-drag-handle"),
+      headSelector ? panel.querySelector(headSelector) : null,
+    ].filter(Boolean);
+    if (!targets.length) return;
+
+    let startY = 0;
+    let lastDelta = 0;
+    let panelHeight = 1;
+    let dragging = false;
+
+    const resetInline = () => {
+      panel.style.transition = "";
+      panel.style.transform = "";
+    };
+
+    const onStart = (event) => {
+      if (!isMobilePortraitSheet()) return;
+      if (event.touches.length !== 1) return;
+      if (!panel.classList.contains("is-open")) return;
+      const t = event.target;
+      if (t && typeof t.closest === "function" && t.closest("button, a, input, select, textarea")) return;
+      startY = event.touches[0].clientY;
+      lastDelta = 0;
+      panelHeight = panel.getBoundingClientRect().height || 1;
+      dragging = true;
+      panel.style.transition = "none";
+    };
+
+    const onMove = (event) => {
+      if (!dragging) return;
+      lastDelta = event.touches[0].clientY - startY;
+      if (lastDelta > 0) {
+        if (event.cancelable) event.preventDefault();
+        panel.style.transform = "translateY(" + Math.min(lastDelta, Math.round(panelHeight * 0.75)) + "px)";
+      } else {
+        panel.style.transform = "translateY(0)";
+      }
+    };
+
+    const onEnd = () => {
+      if (!dragging) return;
+      dragging = false;
+      const delta = lastDelta;
+      const threshold = Math.min(90, Math.round(panelHeight * 0.16));
+      panel.style.transition = "";
+      if (delta > threshold) {
+        document.getElementById(closeBtnId)?.click();
+        if (panel.classList.contains("is-open") && typeof window.__closeFloatingPanels === "function") {
+          window.__closeFloatingPanels();
+        }
+        requestAnimationFrame(() => {
+          panel.style.transform = "";
+        });
+      } else {
+        panel.style.transform = "";
+      }
+    };
+
+    const onCancel = () => {
+      dragging = false;
+      resetInline();
+    };
+
+    targets.forEach((el) => {
+      el.addEventListener("touchstart", onStart, { passive: true });
+      el.addEventListener("touchmove", onMove, { passive: false });
+      el.addEventListener("touchend", onEnd);
+      el.addEventListener("touchcancel", onCancel);
+    });
+  }
+
+  function initBottomSheetSwipes() {
+    attachBottomSheetSwipe("mapSearchPanel", "mapSearchClose", ".map-search-head");
+    attachBottomSheetSwipe("v2CadastrePanel", "v2CadastreClose", ".v2-cadastre-head");
+    attachBottomSheetSwipe("v2AddressPanel", "v2AddressClose", ".v2-address-head");
+    attachBottomSheetSwipe("v2BatchMeterPanel", "v2BatchMeterClose", ".v2-batch-head");
+  }
+
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", attachMapMutex, { once: true });
+    document.addEventListener("DOMContentLoaded", () => {
+      attachMapMutex();
+      initBottomSheetSwipes();
+    }, { once: true });
   } else {
     attachMapMutex();
+    initBottomSheetSwipes();
   }
 })();

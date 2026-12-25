@@ -107,9 +107,9 @@
   padding-bottom: 8px;
 }
 .v2-batch-title {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
-  color: #0f766e;
+  color: var(--accent-dark, #0f766e);
 }
 .v2-batch-close {
   background: transparent;

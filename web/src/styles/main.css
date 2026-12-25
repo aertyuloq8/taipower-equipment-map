@@ -316,27 +316,45 @@
       .edition-switch-link:hover { background: var(--accent); border-color: var(--accent-dark); color: #fff; }
       .edition-switch-link-compact { display: none; }
 .panel-drag-handle { display: none; }
-      .panel-collapse-button {
+      .panel-collapse-button,
+      .map-search-close,
+      .v2-cadastre-close,
+      .v2-address-close,
+      .v2-batch-close,
+      .v2-sync-close {
         align-items: center;
         background: transparent;
         border: 0;
-        border-radius: 6px;
+        border-radius: 8px;
         color: var(--muted);
         cursor: pointer;
         display: inline-flex;
         flex: 0 0 auto;
-        font-size: 18px;
-        font-weight: 700;
-        height: 28px;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-size: 22px;
+        font-weight: 400;
+        height: 32px;
         justify-content: center;
         line-height: 1;
-        min-height: 28px;
-        padding: 2px 8px;
-        width: auto;
+        min-height: 32px;
+        min-width: 32px;
+        padding: 0;
+        width: 32px;
+        transition: background-color 0.15s ease, color 0.15s ease;
       }
       @media (hover: hover) and (pointer: fine) {
         .panel-collapse-button:hover,
-        .panel-collapse-button:focus-visible {
+        .panel-collapse-button:focus-visible,
+        .map-search-close:hover,
+        .map-search-close:focus-visible,
+        .v2-cadastre-close:hover,
+        .v2-cadastre-close:focus-visible,
+        .v2-address-close:hover,
+        .v2-address-close:focus-visible,
+        .v2-batch-close:hover,
+        .v2-batch-close:focus-visible,
+        .v2-sync-close:hover,
+        .v2-sync-close:focus-visible {
           background: #f1f5f9;
           color: var(--accent-dark);
         }
@@ -1975,6 +1993,21 @@
         padding: 12px;
         border-bottom: 1px solid var(--line);
       }
+      .map-search-head {
+        align-items: center;
+        display: flex;
+        gap: 10px;
+        justify-content: space-between;
+      }
+      .map-search-title {
+        color: var(--accent-dark);
+        font-size: 14px;
+        font-weight: 800;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
       .map-search-inner select, .map-search-inner input {
         min-height: 34px;
         font-size: 13px;
@@ -2229,10 +2262,44 @@
           display: none;
         }
 
-        .panel-collapse-button { display: inline-flex; }
+        .panel-collapse-button,
+        .map-search-close,
+        .v2-cadastre-close,
+        .v2-address-close,
+        .v2-batch-close,
+        .v2-sync-close {
+          display: inline-flex;
+          font-size: 22px;
+          height: 36px;
+          min-height: 36px;
+          min-width: 36px;
+          padding: 0;
+          width: 36px;
+        }
+        .map-search-title,
+        .v2-cadastre-title,
+        .v2-address-title,
+        .v2-batch-title {
+          font-size: 15px;
+          line-height: 1.25;
+        }
+        .panel-head,
+        .map-search-head,
+        .v2-cadastre-head,
+        .v2-address-head,
+        .v2-batch-head {
+          touch-action: none;
+        }
+        .v2-cadastre-inner,
+        .v2-address-inner,
+        .v2-batch-inner {
+          padding: 20px 14px 12px;
+        }
 
         .panel-drag-handle {
           align-items: center;
+          background: #fff;
+          border-radius: 18px 18px 0 0;
           display: flex;
           justify-content: center;
           left: 0;
@@ -2533,7 +2600,7 @@
         }
 
         .map-search-inner {
-          padding: 12px;
+          padding: 20px 14px 12px;
         }
 
         .map-search-inner select,
@@ -2730,6 +2797,22 @@
           transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0s;
         }
         .layer-menu-panel { left: auto; right: 0; }
+        .panel-drag-handle {
+          display: none;
+        }
+        .map-search-inner,
+        .v2-cadastre-inner,
+        .v2-address-inner,
+        .v2-batch-inner {
+          padding: 12px;
+        }
+        .panel-head,
+        .map-search-head,
+        .v2-cadastre-head,
+        .v2-address-head,
+        .v2-batch-head {
+          touch-action: auto;
+        }
 
         .panel {
           border: 1px solid var(--line);

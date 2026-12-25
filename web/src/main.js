@@ -2338,7 +2338,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.53-tn";
+          verLink.textContent = "系統版本：v2.8.54-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -3317,49 +3317,71 @@ window.__appBooted = true;
       });
       panelCloseButton?.addEventListener("click", () => setPanelCollapsed(true));
 
-      // 手機版：面板頂部往下拖曳收合（跟手；桌面滑鼠不觸發；僅 touch 裝置）
+      // 手機直向：面板頂部拖曳條或標題列往下拖曳收合（跟手；桌面與橫向不觸發；保留未儲存編輯防呆）
       (function initPanelDragHandle() {
-        const handle = document.getElementById("panelDragHandle");
-        if (!handle) return;
         const panel = document.getElementById("panel");
+        if (!panel) return;
+        const targets = [
+          document.getElementById("panelDragHandle"),
+          panel.querySelector(".panel-head"),
+        ].filter(Boolean);
+        if (!targets.length) return;
         let startY = 0;
         let panelHeight = 1;
         let lastDelta = 0;
         let dragging = false;
-        handle.addEventListener("touchstart", (event) => {
+        const isMobilePortrait = () => !!(
+          window.matchMedia &&
+          window.matchMedia("(max-width: 768px)").matches &&
+          !window.matchMedia("(max-height: 520px) and (orientation: landscape)").matches
+        );
+        const onStart = (event) => {
+          if (!isMobilePortrait()) return;
           if (event.touches.length !== 1) return;
+          if (panel.classList.contains("is-collapsed")) return;
+          const t = event.target;
+          if (t && typeof t.closest === "function" && t.closest("button, a, input, select, textarea")) return;
           startY = event.touches[0].clientY;
           lastDelta = 0;
           panelHeight = panel.getBoundingClientRect().height || 1;
           dragging = true;
           panel.style.transition = "none";
-        }, { passive: true });
-        handle.addEventListener("touchmove", (event) => {
+        };
+        const onMove = (event) => {
           if (!dragging) return;
           lastDelta = event.touches[0].clientY - startY;
           if (lastDelta > 0) {
-            panel.style.transform = "translateY(" + Math.min(lastDelta, Math.round(panelHeight * 0.7)) + "px)";
+            if (event.cancelable) event.preventDefault();
+            panel.style.transform = "translateY(" + Math.min(lastDelta, Math.round(panelHeight * 0.75)) + "px)";
+          } else {
+            panel.style.transform = "translateY(0)";
           }
-        }, { passive: true });
-        handle.addEventListener("touchend", () => {
+        };
+        const onEnd = () => {
           if (!dragging) return;
           dragging = false;
           const delta = lastDelta;
-          if (delta > 100) {
+          const threshold = Math.min(90, Math.round(panelHeight * 0.16));
+          panel.style.transition = "";
+          if (delta > threshold) {
             setPanelCollapsed(true);
             requestAnimationFrame(() => {
-              panel.style.transition = "";
               panel.style.transform = "";
             });
           } else {
-            panel.style.transition = "";
             panel.style.transform = "";
           }
-        });
-        handle.addEventListener("touchcancel", () => {
+        };
+        const onCancel = () => {
           dragging = false;
           panel.style.transition = "";
           panel.style.transform = "";
+        };
+        targets.forEach((el) => {
+          el.addEventListener("touchstart", onStart, { passive: true });
+          el.addEventListener("touchmove", onMove, { passive: false });
+          el.addEventListener("touchend", onEnd);
+          el.addEventListener("touchcancel", onCancel);
         });
       })();
 
