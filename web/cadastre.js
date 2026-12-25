@@ -1628,6 +1628,136 @@
     });
   }
 
+  function normalizeSectionLookup(value) {
+    return normalizeText(value)
+      .replace(/[台臺]/g, "台")
+      .replace(/[庄庒莊]/g, "庄")
+      .replace(/[袓祖]/g, "祖")
+      .replace(/[藔寮]/g, "寮");
+  }
+
+  function switchToSearchTab() {
+    document.querySelectorAll('.v2-tab-btn[data-panel="cadastre"]').forEach(b => {
+      const isActive = b.dataset.tab === "search";
+      b.classList.toggle("is-active", isActive);
+      b.setAttribute("aria-selected", String(isActive));
+    });
+    document.querySelectorAll('.v2-tab-pane[data-panel="cadastre"]').forEach(pane => {
+      const isActive = pane.dataset.pane === "search";
+      pane.classList.toggle("is-active", isActive);
+      pane.hidden = !isActive;
+    });
+  }
+
+  function applyTownSelection(town) {
+    if (!town || !controls.sectionSearch) {
+      resetSections();
+      return;
+    }
+    if (controls.town) controls.town.value = town.code;
+    if (controls.section) controls.section.value = "";
+    controls.sectionSearch.value = "";
+    controls.sectionSearch.disabled = !town.sections.length;
+    controls.sectionSearch.placeholder = town.sections.length ? "輸入地段關鍵字，例如 二王、永康" : "此行政區沒有可用地段";
+    replaceOptions(controls.sectionSelect, town.sections.map(section => ({
+      ...section,
+      label: `${section.name}（${section.code}）`,
+    })), town.sections.length ? "請從地段清單選取" : "此行政區沒有可用地段");
+    if (controls.sectionSelect) controls.sectionSelect.disabled = !town.sections.length;
+    setMatchesOpen(false);
+    setHint(town.sections.length ? `此行政區有 ${town.sections.length} 個地段。` : "此行政區沒有可用地段。");
+  }
+
+  async function lookupParcelFromExternal({ cityName = "臺南市", townName = "", sectionName = "", parcelNo = "" } = {}) {
+    await ensureDropdowns();
+    switchToSearchTab();
+    setFallbackVisible(false);
+
+    const normCity = String(cityName || "臺南市").replace(/^台/, "臺");
+    const isTainan = !normCity || fixedCityNames.has(normCity);
+    let city = null;
+    if (!isTainan) {
+      const targetCity = state.cities.find(c => c.name.replace(/^台/, "臺") === normCity);
+      if (targetCity) {
+        city = targetCity;
+        setCadastreSource("taiwan", { persist: false, silent: true });
+        if (controls.city) controls.city.value = targetCity.code;
+        populateTownsForCity(targetCity);
+      }
+    }
+    if (!city) {
+      city = getTainanCity() || state.city;
+      if (city) {
+        state.city = city;
+        if (controls.city) controls.city.value = city.code;
+        populateTownsForCity(city, { preserveSelection: true });
+      }
+    }
+
+    if (!city) {
+      setPanelOpen(true);
+      setStatus("地籍下拉清單尚未載入，請稍後再試。", { error: true });
+      return { ok: false, reason: "city_not_found" };
+    }
+
+    const cleanTown = normalizeSectionLookup(townName);
+    const targetNorm = normalizeSectionLookup(sectionName);
+    let town = cleanTown
+      ? (city.towns.find(t => normalizeSectionLookup(t.name) === cleanTown) || null)
+      : null;
+
+    if (!town && targetNorm) {
+      const hits = city.towns.filter(t => t.sections.some(s => normalizeSectionLookup(s.name) === targetNorm));
+      if (hits.length === 1) town = hits[0];
+    }
+
+    if (!town) {
+      if (controls.parcel) controls.parcel.value = parcelNo || "";
+      setPanelOpen(true);
+      setStatus("請選擇行政區與地段後查詢。", { error: false });
+      return { ok: false, reason: "town_not_found" };
+    }
+
+    prepareNextQuery();
+    applyTownSelection(town);
+
+    const targetCore = targetNorm.replace(/段$/, "");
+    let section = null;
+    if (targetNorm) {
+      const exactHits = town.sections.filter(s => normalizeSectionLookup(s.name) === targetNorm);
+      if (exactHits.length === 1) {
+        section = exactHits[0];
+      } else if (targetCore.length >= 2) {
+        const smallHits = town.sections.filter(s => normalizeSectionLookup(s.name).endsWith(targetCore + "小段"));
+        if (smallHits.length === 1) {
+          section = smallHits[0];
+        } else {
+          const subHits = town.sections.filter(s => normalizeSectionLookup(s.name).includes(targetCore));
+          if (subHits.length === 1) section = subHits[0];
+        }
+      }
+    }
+
+    if (controls.parcel) controls.parcel.value = parcelNo || "";
+
+    if (section && parcelNo) {
+      chooseSection(section);
+      showToast(`正在查詢「${town.name} ${section.name} ${parcelNo} 地號」…`);
+      await submit(new Event("submit", { cancelable: true }));
+      const failed = Boolean(controls.status?.classList.contains("is-error"));
+      if (failed) setPanelOpen(true);
+      return { ok: !failed, town: town.name, section: section.name, parcelNo };
+    }
+
+    setPanelOpen(true);
+    if (controls.sectionSearch) {
+      controls.sectionSearch.value = targetCore || sectionName || "";
+      renderMatches();
+    }
+    setStatus(`已帶入「${town.name}」與地號「${parcelNo || "--"}」，請點選對應地段後按查詢。`);
+    return { ok: false, reason: "section_ambiguous", town: town.name, sectionName, parcelNo };
+  }
+
   function boot(attempt = 0) {
     if (!getMap() && attempt < 40) {
       window.setTimeout(() => boot(attempt + 1), 100);
@@ -1640,6 +1770,7 @@
     syncSourceUi();
     bindEvents();
     renderCadastreBookmarks();
+    window.__v2CadastreLookup = lookupParcelFromExternal;
     const map = getMap();
     if (map) {
       map.on("click", () => { if (controls.panel?.classList.contains("is-open")) setPanelOpen(false); });

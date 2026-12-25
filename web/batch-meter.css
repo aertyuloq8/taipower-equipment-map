@@ -573,6 +573,14 @@
   padding-top: 4px;
   border-top: 1px dashed #e2e8f0;
 }
+.batch-popup-item-actions.has-cadastre {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.batch-popup-item-actions.has-cadastre .batch-popup-act-btn {
+  white-space: nowrap;
+}
 .batch-popup-act-btn {
   flex: 1;
   min-height: 27px;
@@ -599,6 +607,20 @@
   background: var(--accent, #14b8a6);
   border-color: var(--accent-dark, #0f766e);
   color: #fff;
+}
+.batch-popup-act-btn.is-cadastre,
+.batch-item-act-btn.is-cadastre {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+}
+@media (hover: hover) and (pointer: fine) {
+  .batch-popup-act-btn.is-cadastre:hover,
+  .batch-item-act-btn.is-cadastre:hover {
+    background: #f59e0b;
+    border-color: #d97706;
+    color: #fff;
+  }
 }
 .batch-popup-act-btn.is-del {
   background: #f8fafc;

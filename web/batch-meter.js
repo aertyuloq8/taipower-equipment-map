@@ -1022,6 +1022,60 @@
     return false;
   }
 
+  // 解析地號地址之縣市／行政區／地段／地號，供 Popup 與卡片「🗺️ 查地號」按鈕按需連動地籍圖查詢
+  function parseLandParcelInfo(addr) {
+    if (!addr || !isLandParcelAddress(addr)) return null;
+    const clean = cleanAddrStr(addr);
+    if (!clean || /(?:林班|事業區)/.test(clean)) return null;
+
+    let s = clean
+      .replace(/^\d{3,6}(?=[\u4e00-\u9fff])/, "")
+      .replace(/[（(][^()（）]*[)）]/g, "")
+      .replace(/\s+/g, "");
+
+    const { county, district } = extractCountyDistrict(s);
+    const cityName = (county || "台南市").replace(/^台/, "臺");
+    const townName = district || "";
+
+    if (county && s.startsWith(county)) s = s.slice(county.length);
+    if (townName && s.startsWith(townName)) s = s.slice(townName.length);
+    // 僅在「里」後方不緊接「段」時才移除里名，避免誤截「佳里段」
+    s = s.replace(/^[\u4e00-\u9fff]{1,4}?里(?:\d+鄰)?(?!段)/, "");
+
+    const m = s.match(/([\u4e00-\u9fff]{1,10}?段(?:[\u4e00-\u9fff一二三四五六七八九十]{1,10}?小段)?)(?:地號)?(\d{1,4})(?:[-之](\d{1,4}))?(?:地?號)?/);
+    if (!m) return null;
+
+    let sectionName = m[1];
+    const rm = sectionName.match(/(?:路|街|大道)(.+)$/);
+    if (rm) sectionName = rm[1];
+
+    const p1Num = Number.parseInt(m[2], 10);
+    if (!Number.isFinite(p1Num) || p1Num <= 0) return null;
+    const p2Num = m[3] ? Number.parseInt(m[3], 10) : 0;
+    const parcelNo = (Number.isFinite(p2Num) && p2Num > 0) ? `${p1Num}-${p2Num}` : String(p1Num);
+
+    return { cityName, townName, sectionName, parcelNo };
+  }
+
+  window.__lookupBatchCadastre = function (uid) {
+    const r = state.records.find(x => x.uid === uid);
+    if (!r) return;
+    const info = parseLandParcelInfo(r.addr);
+    if (!info) {
+      showToast("此地址無法解析地段與地號", "error");
+      return;
+    }
+    if (typeof window.__v2CadastreLookup !== "function") {
+      showToast("地籍查詢模組尚未就緒，請稍後再試", "error");
+      return;
+    }
+    if (typeof window.__closeFloatingPanels === "function") {
+      window.__closeFloatingPanels();
+    }
+    getMap()?.closePopup();
+    window.__v2CadastreLookup(info);
+  };
+
   // 電子門牌經緯度查詢（支援 Adapter 與 GAS JSONP 雙通道，含冷啟動保護與自動重試）
   function gasJsonpDoorplateSingle(addr, timeoutMs = 12000) {
     return new Promise((resolve) => {
@@ -1500,7 +1554,21 @@
       .replace(/[台臺]/g, "台")
       .replace(/[腳脚]/g, "腳")
       .replace(/[峰峯]/g, "峰")
-      .replace(/[庄莊]/g, "庄")
+      .replace(/[庄庒莊]/g, "庄")
+      .replace(/[藔寮]/g, "寮")
+      .replace(/[袓祖]/g, "祖")
+      .replace(/[裏裡]/g, "裡")
+      .replace(/[墻牆]/g, "牆")
+      .replace(/[内內]/g, "內")
+      .replace(/[邨村]/g, "村")
+      .replace(/[塩鹽]/g, "鹽")
+      .replace(/[効效]/g, "效")
+      .replace(/[鷄雞]/g, "雞")
+      .replace(/[宝寶]/g, "寶")
+      .replace(/[双雙]/g, "雙")
+      .replace(/[万萬]/g, "萬")
+      .replace(/[丰豐]/g, "豐")
+      .replace(/口碑/g, "口埤")
       .replace(/[館舘]/g, "館")
       .replace(/[廓廍]/g, "廍")
       .replace(/[溝沟]/g, "溝")
@@ -1596,6 +1664,7 @@
     extractVillage,
     extractStreetOrVillage,
     isLandParcelAddress,
+    parseLandParcelInfo,
     findBestDoorplateMatch,
     hasVerifiedDoorplateMatch,
     hasExactFullDoorplateMatch
@@ -4242,6 +4311,7 @@
       </details>
     ` : "";
 
+    const parcelInfo = parseLandParcelInfo(r.addr);
     return `
       <div class="batch-popup-meter-item ${r.inspected ? 'is-inspected' : ''}" data-popup-meter-idx="${idx}" data-popup-meter-uid="${r.uid}">
         <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2e8f0;padding-bottom:3px;margin-bottom:4px;">
@@ -4256,14 +4326,19 @@
         ${popupCollapseHtml}
         <!-- 多張現場拍照 -->
         ${buildBatchPhotoActionsHtml(r)}
-        <!-- 每戶卡片底部專屬操作：已跑隱藏、導航與移除按鈕 (手機排版適應) -->
-        <div class="batch-popup-item-actions">
+        <!-- 每戶卡片底部專屬操作：已跑隱藏、導航、查地號與移除按鈕 (手機排版適應) -->
+        <div class="batch-popup-item-actions${parcelInfo ? ' has-cadastre' : ''}">
           <button type="button" class="batch-popup-act-btn is-inspect ${r.inspected ? 'is-done' : ''}" data-act-uid="${r.uid}" onclick="event.stopPropagation(); window.__toggleBatchInspected?.('${r.uid}');" title="${r.inspected ? '點擊取消已跑並恢復顯示' : '標記此點已巡檢並隱藏'}">
             ${r.inspected ? '✓ 已跑(復原)' : '👁️ 標記已跑'}
           </button>
           <a class="batch-popup-act-btn is-nav popup-navigation-link" href="${googleNavUrl(r.lat, r.lng)}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="以 Google Maps 導航至此電表精確座標">
             🗺️ 導航
           </a>
+          ${parcelInfo ? `
+            <button type="button" class="batch-popup-act-btn is-cadastre" data-cadastre-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__lookupBatchCadastre?.('${escapeHtml(r.uid)}');" title="以地籍圖套繪「${escapeHtml(parcelInfo.sectionName)} ${escapeHtml(parcelInfo.parcelNo)} 地號」">
+              🗺️ 查地號
+            </button>
+          ` : ''}
           ${!state.isReadOnlyShare ? `
             <button type="button" class="batch-popup-act-btn is-del batch-remove-single-btn" data-remove-uid="${r.uid}" data-remove-idx="${idx}" onclick="event.stopPropagation(); window.__removeBatchMeter?.('${r.uid}');" title="從清單與地圖中移除此電表">
               🗑️ 移除
@@ -4481,6 +4556,7 @@
     ` : "";
 
     const navUrl = (Number.isFinite(r.lat) && Number.isFinite(r.lng)) ? googleNavUrl(r.lat, r.lng) : "";
+    const parcelInfo = parseLandParcelInfo(r.addr);
     const holdBarHtml = (state.hideInspected !== false && r.inspected && r._keepVisibleWhileEditing)
       ? `<div class="batch-editing-hold-bar"><span>📸 已標記已跑，暫保留供續拍第 2 張或刪照</span><button type="button" class="batch-editing-hold-btn" onclick="event.stopPropagation(); window.__finishEditingBatchPhoto?.('${escapeHtml(r.uid)}');">✓ 完成隱藏</button></div>`
       : "";
@@ -4495,6 +4571,11 @@
           ${r.inspected ? '✓ 已跑 (點擊復原)' : '👁️ 標記已跑'}
         </button>
         <div style="display:flex;gap:4px;align-items:center;">
+          ${parcelInfo ? `
+            <button type="button" class="batch-item-act-btn is-cadastre" data-cadastre-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__lookupBatchCadastre?.('${escapeHtml(r.uid)}');" title="以地籍圖套繪「${escapeHtml(parcelInfo.sectionName)} ${escapeHtml(parcelInfo.parcelNo)} 地號」">
+              🗺️ 查地號
+            </button>
+          ` : ""}
           ${navUrl ? `
             <a class="popup-navigation-link batch-item-act-btn is-nav" href="${navUrl}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="以 Google Maps 導航至此電表精確座標">
               🗺️ 導航
