@@ -133,10 +133,20 @@
     }
   }
 
-  // 按下 Escape 鍵關閉所有浮動面板
+  // 按下 Escape 鍵關閉目前開啟的面板（尊重彈窗／圖片預覽／篩選抽屜與未儲存編輯防呆）
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      window.__closeFloatingPanels();
+    if (e.key !== "Escape") return;
+    const gm = document.getElementById("globalModal");
+    if (gm && gm.style.display && gm.style.display !== "none") return;
+    if (document.getElementById("photoViewer")?.classList.contains("is-open")) return;
+    const defectPanel = document.getElementById("defectEditPanel");
+    if (defectPanel && !defectPanel.hidden) return;
+    const filterDrawer = document.getElementById("batchFilterDrawer");
+    if (filterDrawer && !filterDrawer.classList.contains("is-hidden")) return;
+    window.__closeFloatingPanels();
+    const panel = document.getElementById("panel");
+    if (panel && !panel.classList.contains("is-collapsed")) {
+      document.getElementById("panelCloseButton")?.click();
     }
   });
 

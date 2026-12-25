@@ -593,7 +593,12 @@
     controls.panel.setAttribute("aria-hidden", String(!open));
     controls.toggle.classList.toggle("is-active", open);
     controls.toggle.setAttribute("aria-expanded", String(open));
-    if(open){ closeOtherFloatingPanels(); controls.input.focus(); }
+    if(open){
+      closeOtherFloatingPanels();
+      if (!window.matchMedia?.("(pointer: coarse)").matches) {
+        window.setTimeout(() => controls.input?.focus(), 60);
+      }
+    }
   }
   document.addEventListener("v2-inspection-open", ()=>setPanelOpen(false));
   document.addEventListener("v2-cadastre-open", ()=>setPanelOpen(false));

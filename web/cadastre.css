@@ -4,7 +4,7 @@
   border: 1px solid var(--line);
   border-radius: 12px;
   box-shadow: var(--shadow);
-  display: none;
+  display: flex;
   flex-direction: column;
   left: calc(10px + env(safe-area-inset-left, 0px));
   max-height: calc(100vh - 80px);
@@ -14,9 +14,21 @@
   top: calc(60px + env(safe-area-inset-top, 0px));
   width: min(420px, calc(100vw - 20px));
   z-index: calc(var(--control-z) + 20);
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-6px);
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0.15s;
 }
 
-.v2-cadastre-panel.is-open { display: flex; }
+.v2-cadastre-panel.is-open,
+.v2-address-panel.is-open {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0s;
+}
 .v2-cadastre-inner {
   display: flex;
   flex-direction: column;
@@ -142,10 +154,12 @@
 .v2-bookmark-item {
   transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
 }
-.v2-bookmark-item:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(15,23,42,0.08);
-  border-color: #94a3b8;
+@media (hover: hover) and (pointer: fine) {
+  .v2-bookmark-item:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(15,23,42,0.08);
+    border-color: #94a3b8;
+  }
 }
 .v2-bookmark-item:active {
   transform: translateY(0);
@@ -163,10 +177,12 @@
 .address-bookmark-icon div {
   transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
-.address-marker-icon:hover div,
-.address-bookmark-icon:hover div {
-  transform: scale(1.15);
-  box-shadow: 0 2px 6px rgba(0,0,0,0.4) !important;
+@media (hover: hover) and (pointer: fine) {
+  .address-marker-icon:hover div,
+  .address-bookmark-icon:hover div {
+    transform: scale(1.15);
+    box-shadow: 0 2px 6px rgba(0,0,0,0.4) !important;
+  }
 }
 .v2-bookmark-item-head {
   display: flex;
@@ -219,9 +235,11 @@
 .v2-bookmark-item-actions button {
   transition: filter 0.15s ease, transform 0.1s ease;
 }
-.v2-bookmark-item-actions button:hover {
-  filter: brightness(0.96);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  .v2-bookmark-item-actions button:hover {
+    filter: brightness(0.96);
+    transform: translateY(-1px);
+  }
 }
 .v2-bookmark-item-actions button:active {
   transform: translateY(0);
@@ -232,11 +250,13 @@
 [data-address-retain] {
   transition: filter 0.15s ease, transform 0.1s ease;
 }
-[data-cadastre-retain]:hover,
-[data-cadastre-retain-popup]:hover,
-[data-address-retain]:hover {
-  filter: brightness(0.96);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  [data-cadastre-retain]:hover,
+  [data-cadastre-retain-popup]:hover,
+  [data-address-retain]:hover {
+    filter: brightness(0.96);
+    transform: translateY(-1px);
+  }
 }
 .v2-cadastre-head {
   align-items: center;
@@ -424,11 +444,17 @@
   padding: 5px 8px;
   text-align: left;
 }
-.v2-cadastre-match:hover,
 .v2-cadastre-match:focus-visible {
   background: #ecfeff;
   border-color: #22d3ee;
   outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .v2-cadastre-match:hover {
+    background: #ecfeff;
+    border-color: #22d3ee;
+    outline: none;
+  }
 }
 .v2-cadastre-match.is-selected {
   background: #ccfbf1;
@@ -479,12 +505,16 @@
   min-height: 40px;
   padding: 0 12px;
 }
-.v2-cadastre-action:hover { background: var(--accent-dark); }
+@media (hover: hover) and (pointer: fine) {
+  .v2-cadastre-action:hover { background: var(--accent-dark); }
+}
 .v2-cadastre-action.is-secondary {
   background: #fff;
   color: var(--accent-dark);
 }
-.v2-cadastre-action.is-secondary:hover { background: #eef8f9; }
+@media (hover: hover) and (pointer: fine) {
+  .v2-cadastre-action.is-secondary:hover { background: #eef8f9; }
+}
 .v2-cadastre-result {
   background: #f0fdfa;
   border: 1px solid #99f6e4;
@@ -627,7 +657,6 @@
 }
 
 /* ============ 門牌地址查詢面板（address-search-v2.js） ============ */
-.v2-address-panel.is-open { display: flex; }
 .v2-address-inner {
   display: flex;
   flex-direction: column;
@@ -717,10 +746,15 @@
   text-align: left;
   width: 100%;
 }
-.v2-address-item:hover,
 .v2-address-item:focus-visible {
   border-color: var(--accent);
   background: #f0fdfa;
+}
+@media (hover: hover) and (pointer: fine) {
+  .v2-address-item:hover {
+    border-color: var(--accent);
+    background: #f0fdfa;
+  }
 }
 .v2-address-item-name { overflow-wrap: anywhere; }
 .v2-address-item-meta {
@@ -748,25 +782,64 @@
 @media (max-width: 768px) {
   .v2-cadastre-panel,
   .v2-address-panel {
-    max-height: calc(100dvh - 74px);
-    top: calc(64px + env(safe-area-inset-top, 0px));
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-radius: 18px 18px 0 0;
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: 100vw;
+    max-width: none;
+    height: calc(100dvh - 64px - env(safe-area-inset-top, 0px));
+    max-height: calc(100dvh - 64px - env(safe-area-inset-top, 0px));
+    box-shadow: 0 -14px 36px rgba(22, 36, 52, 0.22);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    z-index: calc(var(--control-z) + 40);
+    transform: translateY(100%);
+    opacity: 1;
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.22s;
+  }
+  .v2-cadastre-panel.is-open,
+  .v2-address-panel.is-open {
+    transform: translateY(0);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
   }
 }
 
 @media (max-height: 520px) and (orientation: landscape) {
-  .v2-cadastre-panel {
-    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    left: auto;
-    max-height: none;
-    right: calc(10px + env(safe-area-inset-right, 0px));
-    top: calc(62px + env(safe-area-inset-top, 0px));
-  }
+  .v2-cadastre-panel,
   .v2-address-panel {
+    border: 1px solid var(--line);
+    border-radius: 12px;
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    height: auto;
     left: auto;
     max-height: none;
+    padding-bottom: 0;
     right: calc(10px + env(safe-area-inset-right, 0px));
     top: calc(62px + env(safe-area-inset-top, 0px));
+    width: min(420px, calc(100vw - 20px));
+    box-shadow: var(--shadow);
+    transform: translateY(-6px);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0.15s;
+  }
+  .v2-cadastre-panel.is-open,
+  .v2-address-panel.is-open {
+    transform: translateY(0);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0s;
   }
 }
 
@@ -903,7 +976,9 @@
   min-height: 30px;
   padding: 0 10px;
 }
-.v2-sync-mini-btn:hover { background: #e2e8f0; }
+@media (hover: hover) and (pointer: fine) {
+  .v2-sync-mini-btn:hover { background: #e2e8f0; }
+}
 .v2-sync-join {
   border-top: 1px solid var(--line);
   display: grid;

@@ -219,6 +219,9 @@ window.__appBooted = true;
         }
         mapSearchPanel.classList.toggle("is-open", willOpen);
         syncMapSearchState();
+        if (willOpen && !window.matchMedia?.("(pointer: coarse)").matches) {
+          window.setTimeout(() => document.getElementById("searchInput")?.focus(), 60);
+        }
       });
       document.getElementById("mapSearchClose").addEventListener("click", () => {
         closeMapSearchPanel();
@@ -2335,7 +2338,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.52-tn";
+          verLink.textContent = "系統版本：v2.8.53-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {

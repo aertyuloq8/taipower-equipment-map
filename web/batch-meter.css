@@ -19,33 +19,73 @@
   pointer-events: none;
   transform: translateY(-6px);
   contain: layout style;
-  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s linear 0.14s;
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0.15s;
 }
 .v2-batch-panel.is-open {
   visibility: visible;
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
-  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0s linear 0s;
+  transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0s;
 }
 
 @media (max-width: 768px) {
   .v2-batch-panel {
-    border-radius: 14px;
-    max-height: calc(100dvh - 74px);
-    top: calc(64px + env(safe-area-inset-top, 0px));
-    width: min(420px, calc(100vw - 20px));
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-radius: 18px 18px 0 0;
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: 100vw;
+    max-width: none;
+    height: calc(100dvh - 64px - env(safe-area-inset-top, 0px));
+    max-height: calc(100dvh - 64px - env(safe-area-inset-top, 0px));
+    box-shadow: 0 -14px 36px rgba(22, 36, 52, 0.22);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    z-index: calc(var(--control-z, 1000) + 40);
+    transform: translateY(100%);
+    opacity: 1;
+    visibility: hidden;
+    pointer-events: none;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.22s;
+  }
+  .v2-batch-panel.is-open {
+    transform: translateY(0);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
   }
 }
 
 @media (max-height: 520px) and (orientation: landscape) {
   .v2-batch-panel {
+    border: 1px solid var(--line, #cbd5e1);
+    border-radius: 12px;
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    height: auto;
     left: auto;
     max-height: none;
+    padding-bottom: 0;
     right: calc(10px + env(safe-area-inset-right, 0px));
     top: calc(62px + env(safe-area-inset-top, 0px));
     width: min(420px, calc(100vw - 20px));
+    box-shadow: var(--shadow);
+    transform: translateY(-6px);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0.15s;
+  }
+  .v2-batch-panel.is-open {
+    transform: translateY(0);
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity 0.15s ease, transform 0.15s ease, visibility 0s linear 0s;
   }
 }
 
