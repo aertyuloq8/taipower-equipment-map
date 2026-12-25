@@ -2648,6 +2648,8 @@
     if (open) {
       closeOtherPanels();
       syncBgLabelsBtnWithMap();
+    } else {
+      closeFilterDrawer();
     }
   }
 

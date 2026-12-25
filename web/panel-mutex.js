@@ -1,26 +1,77 @@
 /**
- * 全台土木設備分布地圖 - 全畫面面板互斥與收合管理器 (Panel Mutex Manager)
- * 確保「巡檢、設備、地籍、門牌、批次、圖層」六大功能嚴格互斥，絕不重疊！
+ * 台南區土木設備分布地圖 - 全畫面面板互斥與收合管理器 (Panel Mutex Manager)
+ * 確保「巡檢、設備、地籍、門牌、批次、圖層、裝置同步、圖面標記快控」嚴格互斥，絕不重疊！
  */
 (() => {
   "use strict";
 
+  function closeDefectEditFallback() {
+    const defectPanel = document.getElementById("defectEditPanel");
+    const defectToggle = document.getElementById("defectEditToggle");
+    const defectBackdrop = document.getElementById("defectEditBackdrop");
+    if (defectPanel && !defectPanel.hasAttribute("hidden")) {
+      defectPanel.setAttribute("hidden", "");
+      defectPanel.style.display = "none";
+    }
+    if (defectBackdrop) defectBackdrop.setAttribute("hidden", "");
+    if (defectToggle) defectToggle.textContent = "✎ 編輯選項";
+  }
+
+  function closeInspectionDomFallback() {
+    const panel = document.getElementById("panel");
+    const app = document.querySelector(".app");
+    if (panel && !panel.classList.contains("is-collapsed")) {
+      panel.classList.add("is-collapsed");
+      app?.classList.add("is-panel-collapsed");
+      document.body.classList.remove("is-panel-open");
+      const toggle = document.getElementById("panelToggle");
+      if (toggle) {
+        toggle.setAttribute("aria-expanded", "false");
+        toggle.classList.remove("is-active");
+        toggle.title = "展開面板";
+      }
+    }
+    closeDefectEditFallback();
+  }
+
+  function closeInspection(skipEditGuard = false) {
+    if (typeof window.__collapseInspectionPanel === "function") {
+      return window.__collapseInspectionPanel({ skipEditGuard });
+    }
+    closeInspectionDomFallback();
+    return true;
+  }
+
+  function closeCadastreMatches() {
+    const matches = document.getElementById("v2CadastreSectionMatches");
+    if (matches) matches.hidden = true;
+  }
+
+  function closeBatchFilterDrawer() {
+    const drawer = document.getElementById("batchFilterDrawer");
+    if (drawer && !drawer.classList.contains("is-hidden")) {
+      drawer.classList.add("is-hidden");
+      drawer.style.display = "none";
+      drawer.setAttribute("aria-hidden", "true");
+    }
+  }
+
+  function closeSyncSafe() {
+    try {
+      window.__closeSyncPanel?.();
+    } catch {}
+    const syp = document.getElementById("v2SyncPanel");
+    const syt = document.getElementById("v2SyncToggle");
+    syp?.classList.remove("is-open");
+    syp?.setAttribute("aria-hidden", "true");
+    syt?.classList.remove("is-active");
+    syt?.setAttribute("aria-expanded", "false");
+  }
+
   window.__closeAllPanelsExcept = function (exceptName) {
     // 1. 巡檢紀錄面板 (Inspection Panel)
     if (exceptName !== "inspection") {
-      const panel = document.getElementById("panel");
-      const app = document.querySelector(".app");
-      if (panel && !panel.classList.contains("is-collapsed")) {
-        panel.classList.add("is-collapsed");
-        app?.classList.add("is-panel-collapsed");
-        document.body.classList.remove("is-panel-open");
-        const toggle = document.getElementById("panelToggle");
-        if (toggle) {
-          toggle.setAttribute("aria-expanded", "false");
-          toggle.classList.remove("is-active");
-          toggle.title = "展開面板";
-        }
-      }
+      closeInspection(true);
     }
 
     // 2. 設備搜尋面板 (Equipment Search)
@@ -40,6 +91,7 @@
       cp?.setAttribute("aria-hidden", "true");
       ct?.classList.remove("is-active");
       ct?.setAttribute("aria-expanded", "false");
+      closeCadastreMatches();
     }
 
     // 4. 門牌地址查詢面板 (Address Panel)
@@ -60,6 +112,7 @@
       bp?.setAttribute("aria-hidden", "true");
       bt?.classList.remove("is-active");
       bt?.setAttribute("aria-expanded", "false");
+      closeBatchFilterDrawer();
     }
 
     // 6. 圖層控制選單 (Layer Menu)
@@ -73,12 +126,7 @@
 
     // 7. 裝置同步面板 (Device Sync)
     if (exceptName !== "sync") {
-      const sp = document.getElementById("v2SyncPanel");
-      const st = document.getElementById("v2SyncToggle");
-      sp?.classList.remove("is-open");
-      sp?.setAttribute("aria-hidden", "true");
-      st?.classList.remove("is-active");
-      st?.setAttribute("aria-expanded", "false");
+      closeSyncSafe();
     }
 
     // 8. 右下角圖面標記快控卡
@@ -95,35 +143,28 @@
     // 地籍
     const cp = document.getElementById("v2CadastrePanel"), ct = document.getElementById("v2CadastreToggle");
     cp?.classList.remove("is-open"); cp?.setAttribute("aria-hidden", "true"); ct?.classList.remove("is-active"); ct?.setAttribute("aria-expanded", "false");
+    closeCadastreMatches();
     // 門牌
     const ap = document.getElementById("v2AddressPanel"), at = document.getElementById("v2AddressToggle");
     ap?.classList.remove("is-open"); ap?.setAttribute("aria-hidden", "true"); at?.classList.remove("is-active"); at?.setAttribute("aria-expanded", "false");
     // 批次
     const bp = document.getElementById("v2BatchMeterPanel"), bt = document.getElementById("v2BatchMeterToggle");
     bp?.classList.remove("is-open"); bp?.setAttribute("aria-hidden", "true"); bt?.classList.remove("is-active"); bt?.setAttribute("aria-expanded", "false");
+    closeBatchFilterDrawer();
     // 圖層
     const lp = document.getElementById("layerMenuPanel"), lt = document.getElementById("layerMenuToggle");
     if (lp) lp.hidden = true; lt?.classList.remove("is-active"); lt?.setAttribute("aria-expanded", "false");
     // 同步
-    const syp = document.getElementById("v2SyncPanel"), syt = document.getElementById("v2SyncToggle");
-    syp?.classList.remove("is-open"); syp?.setAttribute("aria-hidden", "true"); syt?.classList.remove("is-active"); syt?.setAttribute("aria-expanded", "false");
+    closeSyncSafe();
     // 圖面標記快控
     window.__closeMarkerOverlayPopover?.();
 
-    // 手機版 (寬度 <= 768px) 點地圖同時收合巡檢面板
+    // 手機版 (寬度 <= 768px) 點地圖同時收合巡檢面板（尊重未儲存編輯防呆）
+    // 桌面版刻意保留巡檢面板開啟，方便使用者點擊地圖電桿新增紀錄
     if (window.matchMedia && window.matchMedia("(max-width: 768px)").matches) {
       const panel = document.getElementById("panel");
-      const app = document.querySelector(".app");
       if (panel && !panel.classList.contains("is-collapsed")) {
-        panel.classList.add("is-collapsed");
-        app?.classList.add("is-panel-collapsed");
-        document.body.classList.remove("is-panel-open");
-        const toggle = document.getElementById("panelToggle");
-        if (toggle) {
-          toggle.setAttribute("aria-expanded", "false");
-          toggle.classList.remove("is-active");
-          toggle.title = "展開面板";
-        }
+        closeInspection(false);
       }
     }
   };
@@ -149,7 +190,12 @@
     const defectPanel = document.getElementById("defectEditPanel");
     if (defectPanel && !defectPanel.hidden) return;
     const filterDrawer = document.getElementById("batchFilterDrawer");
-    if (filterDrawer && !filterDrawer.classList.contains("is-hidden")) return;
+    if (filterDrawer && !filterDrawer.classList.contains("is-hidden")) {
+      const closeBtn = document.getElementById("batchFilterCloseBtn");
+      if (closeBtn) closeBtn.click();
+      else closeBatchFilterDrawer();
+      return;
+    }
     window.__closeFloatingPanels();
     const panel = document.getElementById("panel");
     if (panel && !panel.classList.contains("is-collapsed")) {

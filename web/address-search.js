@@ -597,6 +597,10 @@
   }
 
   function closeOtherFloatingPanels(){
+    if (typeof window.__closeAllPanelsExcept === "function") {
+      window.__closeAllPanelsExcept("address");
+      return;
+    }
     const s=document.getElementById("mapSearchPanel"), st=document.getElementById("mapSearchToggle"), lp=document.getElementById("layerMenuPanel"), lt=document.getElementById("layerMenuToggle"), cp=document.getElementById("v2CadastrePanel"), ct=document.getElementById("v2CadastreToggle"), sp=document.getElementById("v2SyncPanel"), spt=document.getElementById("v2SyncToggle");
     s?.classList.remove("is-open"); st?.classList.remove("is-active"); st?.setAttribute("aria-expanded","false");
     if(lp) lp.hidden=true; lt?.classList.remove("is-active"); lt?.setAttribute("aria-expanded","false");

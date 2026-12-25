@@ -231,13 +231,6 @@ window.__appBooted = true;
       document.getElementById("mapSearchClose").addEventListener("click", () => {
         closeMapSearchPanel();
       });
-      document.addEventListener("v2-batch-open", () => {
-        closeMapSearchPanel();
-        closeLayerMenu();
-        closeAddressPanel();
-        window.__closeSyncPanel && window.__closeSyncPanel();
-        collapsePanelControl();
-      });
 
       // ==========================================
       // 初始化側邊欄的靜態表單選項
@@ -2510,7 +2503,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.64-tn";
+          verLink.textContent = "系統版本：v2.8.65-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -3501,7 +3494,11 @@ window.__appBooted = true;
           confirmBeforeLeavingEdit(() => setPanelCollapsed(true, { skipEditGuard: true }));
           return false;
         }
-        if (!collapsed) disableRouteLayerForTools();
+        if (collapsed) {
+          closeDefectEditPanel();
+        } else {
+          disableRouteLayerForTools();
+        }
         inspectionPanel.classList.toggle("is-collapsed", collapsed);
         document.querySelector(".app").classList.toggle("is-panel-collapsed", collapsed);
         document.body.classList.toggle("is-panel-open", !collapsed);
@@ -3518,16 +3515,15 @@ window.__appBooted = true;
         window.setTimeout(() => map.invalidateSize(), 220);
         return true;
       }
+      window.__collapseInspectionPanel = (opts = {}) => setPanelCollapsed(true, opts);
 
-      // The inspection sidebar and the V2 cadastre window occupy the same
-      // mobile workspace.  Opening one must close the other.
-      document.addEventListener("v2-cadastre-open", event => {
-        if (!inspectionPanel || inspectionPanel.classList.contains("is-collapsed")) return;
-        if (!setPanelCollapsed(true)) event.preventDefault();
-      });
-      document.addEventListener("v2-address-open", event => {
-        if (!inspectionPanel || inspectionPanel.classList.contains("is-collapsed")) return;
-        if (!setPanelCollapsed(true)) event.preventDefault();
+      // The inspection sidebar and floating tool panels/popovers are strictly
+      // mutually exclusive; respect unsaved inspection edits before switching.
+      ["v2-cadastre-open", "v2-address-open", "v2-batch-open", "v2-sync-open", "v2-markers-open"].forEach(evtName => {
+        document.addEventListener(evtName, event => {
+          if (!inspectionPanel || inspectionPanel.classList.contains("is-collapsed")) return;
+          if (!setPanelCollapsed(true)) event.preventDefault();
+        });
       });
 
       panelToggle.addEventListener("click", () => {
@@ -7461,7 +7457,7 @@ window.__appBooted = true;
         const editToggleEl = document.getElementById("defectEditToggle");
         const isInsideEdit = e.target.closest?.("#defectEditPanel, #defectEditToggle");
         if (!isInsideEdit && editPanelEl && !editPanelEl.hasAttribute("hidden")) {
-          const openAnother = e.target.closest?.("#v2AddressToggle, #mapSearchToggle, #layerMenuToggle, #v2CadastreToggle, #v2BatchMeterToggle, #v2SyncToggle, #v2AddressPanel, #mapSearchPanel, #layerMenuPanel, #v2CadastrePanel, #v2BatchMeterPanel, #v2SyncPanel");
+          const openAnother = e.target.closest?.("#v2AddressToggle, #mapSearchToggle, #layerMenuToggle, #v2CadastreToggle, #v2BatchMeterToggle, #v2SyncToggle, #v2AddressPanel, #mapSearchPanel, #layerMenuPanel, #v2CadastrePanel, #v2BatchMeterPanel, #v2SyncPanel, #batchLabelModeFab, #markerOverlayPopover, #batchFitBoundsBtn, #locateButton");
           if (openAnother) closeDefectEditPanel();
         }
         const statHeader = e.target.closest('.defect-stat-header');
@@ -8982,6 +8978,8 @@ function renderDefectStats() {
           stopLocationTracking(locationElements.locateButton);
           return;
         }
+        if (!collapsePanelControl()) return;
+        window.__closeAllPanelsExcept?.(null);
         startLocationTracking(locationElements.locateButton);
       });
 

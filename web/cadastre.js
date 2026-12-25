@@ -264,6 +264,10 @@
   }
 
   function closeOtherFloatingPanels() {
+    if (typeof window.__closeAllPanelsExcept === "function") {
+      window.__closeAllPanelsExcept("cadastre");
+      return;
+    }
     const search = document.getElementById("mapSearchPanel");
     const searchToggle = document.getElementById("mapSearchToggle");
     const layerPanel = document.getElementById("layerMenuPanel");

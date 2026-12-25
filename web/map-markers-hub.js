@@ -136,7 +136,13 @@
     const fab = getFab();
     const active = getActiveAdapters();
     if (!pop || !fab || !active.length) return;
-    window.__closeFloatingPanels?.();
+    const openEvt = new CustomEvent("v2-markers-open", { cancelable: true });
+    if (!document.dispatchEvent(openEvt)) return;
+    if (typeof window.__closeAllPanelsExcept === "function") {
+      window.__closeAllPanelsExcept("markers");
+    } else {
+      window.__closeFloatingPanels?.();
+    }
     const locPanel = document.getElementById("locationInfoPanel");
     if (locPanel) locPanel.hidden = true;
     _popoverOpen = true;
@@ -231,7 +237,13 @@
     const map = getMap();
     const active = getActiveAdapters();
     if (!map || !active.length) return;
-    closePopover();
+    const openEvt = new CustomEvent("v2-markers-open", { cancelable: true });
+    if (!document.dispatchEvent(openEvt)) return;
+    if (typeof window.__closeAllPanelsExcept === "function") {
+      window.__closeAllPanelsExcept(null);
+    } else {
+      closePopover();
+    }
 
     // 若僅有批次（或分享模式），維持 100% 原本批次全視野行為
     if (isShareSingleBatchMode() || (active.length === 1 && active[0].key === "batch")) {
