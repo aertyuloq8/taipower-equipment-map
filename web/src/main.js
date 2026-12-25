@@ -2247,7 +2247,20 @@ window.__appBooted = true;
         try {
           if (typeof state !== "undefined" && Array.isArray(state?.points)) {
             const lat = Number(point.lat), lng = Number(point.lng);
-            const others = state.points.filter(p => (p.id !== point.id || p.name !== point.name) && Math.abs(p.lat - lat) < 0.0000005 && Math.abs(p.lng - lng) < 0.0000005);
+            const curName = String(point.name || "").trim();
+            const curCode = String(point.code || "").trim();
+            const seenKeys = new Set();
+            const others = state.points.filter(p => {
+              if (Math.abs(p.lat - lat) >= 0.0000005 || Math.abs(p.lng - lng) >= 0.0000005) return false;
+              if (p.id === point.id) return false;
+              const pName = String(p.name || "").trim();
+              const pCode = String(p.code || "").trim();
+              if (pName === curName && pCode === curCode) return false;
+              const key = `${pName}\0${pCode}`;
+              if (seenKeys.has(key)) return false;
+              seenKeys.add(key);
+              return true;
+            });
             if (others.length > 0) {
               coLocatedHtml = `
                 <div style="margin-top:6px; padding-top:6px; border-top:1px dashed #cbd5e1; font-size:11px; text-align:left;">
@@ -2343,7 +2356,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.59-tn";
+          verLink.textContent = "系統版本：v2.8.60-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
