@@ -143,6 +143,7 @@
     } else {
       window.__closeFloatingPanels?.();
     }
+    getMap()?.closePopup?.();
     const locPanel = document.getElementById("locationInfoPanel");
     if (locPanel) locPanel.hidden = true;
     _popoverOpen = true;
@@ -244,6 +245,7 @@
     } else {
       closePopover();
     }
+    map.closePopup?.();
 
     // 若僅有批次（或分享模式），維持 100% 原本批次全視野行為
     if (isShareSingleBatchMode() || (active.length === 1 && active[0].key === "batch")) {
@@ -284,6 +286,7 @@
       const batchModeBtn = e.target.closest("[data-batch-mode]");
       if (batchModeBtn) {
         const mode = batchModeBtn.dataset.batchMode;
+        if (mode === "hidden") getMap()?.closePopup?.();
         getAdapters().batch?.setMode?.(mode);
         syncUi();
         return;
@@ -292,7 +295,9 @@
       if (toggleBtn) {
         const adapter = getAdapters()[toggleBtn.dataset.layerToggle];
         if (adapter) {
-          adapter.setVisible?.(!adapter.isVisible());
+          const nextVis = !adapter.isVisible();
+          if (!nextVis) getMap()?.closePopup?.();
+          adapter.setVisible?.(nextVis);
           syncUi();
         }
         return;
@@ -301,6 +306,7 @@
       if (fitBtn) {
         const adapter = getAdapters()[fitBtn.dataset.layerFit];
         if (adapter) {
+          getMap()?.closePopup?.();
           adapter.fitOnly?.();
           closePopover();
           syncUi();
@@ -310,6 +316,7 @@
       const soloBtn = e.target.closest("[data-layer-solo]");
       if (soloBtn) {
         const targetKey = soloBtn.dataset.layerSolo;
+        getMap()?.closePopup?.();
         getActiveAdapters().forEach(a => {
           a.setVisible?.(a.key === targetKey);
         });
@@ -324,6 +331,7 @@
           getActiveAdapters().forEach(a => a.setVisible?.(true));
           syncUi();
         } else if (act === "hide-all") {
+          getMap()?.closePopup?.();
           getActiveAdapters().forEach(a => a.setVisible?.(false));
           syncUi();
         }

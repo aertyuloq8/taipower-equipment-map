@@ -68,7 +68,20 @@
     syt?.setAttribute("aria-expanded", "false");
   }
 
+  function closeMapPopup() {
+    try {
+      const m = window.__v2LeafletMap || window.map;
+      if (m && typeof m.closePopup === "function") m.closePopup();
+    } catch {}
+  }
+
   window.__closeAllPanelsExcept = function (exceptName) {
+    // 切換至其他面板或收合全部面板時一併關閉地圖 Popup，避免懸浮擋圖
+    // 刻意排除 "inspection"，以保留「點地圖電桿／紀錄 → 同時開啟 Popup 與巡檢編輯面板」流程
+    if (exceptName !== "inspection") {
+      closeMapPopup();
+    }
+
     // 1. 巡檢紀錄面板 (Inspection Panel)
     if (exceptName !== "inspection") {
       closeInspection(true);
