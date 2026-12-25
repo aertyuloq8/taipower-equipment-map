@@ -425,6 +425,11 @@
 .batch-marker-pin.is-fallback {
   background: #d97706; /* 橘色：門牌查無，轉用圖號 */
 }
+.batch-marker-pin.is-not-found {
+  background: #be185d !important; /* 玫紅：現場找不到 */
+  border-color: #fde047 !important;
+  box-shadow: 0 0 0 2.5px rgba(225, 29, 72, 0.45), 0 3px 8px rgba(0,0,0,0.4);
+}
 /* 同變壓器/桿位多戶 Marker 聚合角標 */
 .batch-marker-pin.is-cluster {
   box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.5), 0 3px 8px rgba(0,0,0,0.4);
@@ -567,19 +572,18 @@
   margin-bottom: 0;
 }
 .batch-popup-item-actions {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
   margin-top: 6px;
   padding-top: 4px;
   border-top: 1px dashed #e2e8f0;
 }
-.batch-popup-item-actions.has-cadastre {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 5px;
-}
-.batch-popup-item-actions.has-cadastre .batch-popup-act-btn {
+.batch-popup-item-actions .batch-popup-act-btn {
   white-space: nowrap;
+}
+.batch-popup-item-actions .batch-popup-act-btn.is-del:nth-child(odd):last-child {
+  grid-column: 1 / -1;
 }
 .batch-popup-act-btn {
   flex: 1;
@@ -621,6 +625,83 @@
     border-color: #d97706;
     color: #fff;
   }
+}
+.batch-popup-act-btn.is-not-found,
+.batch-item-act-btn.is-not-found {
+  background: #fff1f2;
+  color: #be185d;
+  border: 1px solid #fda4af;
+}
+.batch-popup-act-btn.is-not-found.is-active,
+.batch-item-act-btn.is-not-found.is-active {
+  background: #be185d;
+  color: #fff;
+  border-color: #9d174d;
+}
+@media (hover: hover) and (pointer: fine) {
+  .batch-popup-act-btn.is-not-found:hover:not(.is-active),
+  .batch-item-act-btn.is-not-found:hover:not(.is-active) {
+    background: #ffe4e6;
+    border-color: #f43f5e;
+  }
+}
+.v2-batch-item.is-not-found {
+  border-color: #fda4af;
+  background: #fffafb;
+}
+.v2-batch-badge-not-found {
+  display: inline-flex;
+  align-items: center;
+  background: #ffe4e6;
+  color: #be185d;
+  border: 1px solid #fda4af;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10px;
+  font-weight: 800;
+  margin-right: 4px;
+  white-space: nowrap;
+}
+.v2-batch-not-found-note {
+  margin-top: 4px;
+  padding: 4px 8px;
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  border-left: 3px solid #be185d;
+  border-radius: 5px;
+  color: #9f1239;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.batch-map-label.is-not-found {
+  border-color: #be185d !important;
+  background: #fff1f2 !important;
+}
+.batch-label-not-found-badge {
+  background: #be185d;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  margin-left: 3px;
+  white-space: nowrap;
+}
+.bm-nf-preset-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #fda4af;
+  background: #fff1f2;
+  color: #9f1239;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.bm-nf-preset-chip.is-selected {
+  background: #be185d;
+  border-color: #9d174d;
+  color: #fff;
 }
 .batch-popup-act-btn.is-del {
   background: #f8fafc;
@@ -1211,7 +1292,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px;
   padding-top: 4px;
   border-top: 1px dashed #e2e8f0;
   box-sizing: border-box;
@@ -2498,22 +2580,28 @@
 
 #v2BatchMeterPanel .batch-photo-filter-row {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
   margin: 0;
 }
 #v2BatchMeterPanel .batch-photo-filter-pill {
   flex: none;
   min-width: 0;
   width: 100%;
-  padding: 4px 3px;
-  font-size: 11px;
+  padding: 4px 2px;
+  font-size: 10.5px;
   min-height: 28px;
-  gap: 3px;
+  gap: 2px;
+  white-space: nowrap;
+}
+#v2BatchMeterPanel .batch-photo-filter-pill.is-not-found-pill.is-active {
+  background: #be185d;
+  border-color: #9d174d;
+  color: #fff;
 }
 #v2BatchMeterPanel .batch-pf-cnt {
-  padding: 0 4px;
-  font-size: 10px;
+  padding: 0 3px;
+  font-size: 9.5px;
 }
 
 @media (max-width: 390px) {

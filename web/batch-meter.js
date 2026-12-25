@@ -2248,6 +2248,8 @@
           seqNo: seq,
           uid: "bm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) + "_" + seq,
           inspected: false,
+          notFound: false,
+          notFoundNote: "",
           custNo,
           addr,
           pole,
@@ -2339,6 +2341,9 @@
   function getShareInspectedKey(shareHash) {
     return "tp_share_inspected_" + String(shareHash || "");
   }
+  function getShareNotFoundKey(shareHash) {
+    return "tp_share_not_found_" + String(shareHash || "");
+  }
   function getShareUidPrefix(shareHash) {
     return "share_" + String(shareHash || "") + "_";
   }
@@ -2365,6 +2370,7 @@
   async function purgeShareLocalData(shareHash) {
     if (!shareHash) return 0;
     try { localStorage.removeItem(getShareInspectedKey(shareHash)); } catch {}
+    try { localStorage.removeItem(getShareNotFoundKey(shareHash)); } catch {}
     try { sessionStorage.removeItem("tp_guest_inspected_" + shareHash); } catch {}
     const reg = readShareRegistry();
     if (reg[shareHash]) {
@@ -2769,7 +2775,7 @@
     }
     const custFormatted = formatCustNo(r.custNo || "");
     const extraVals = r.extra && typeof r.extra === "object" ? Object.values(r.extra) : [];
-    const fields = [r.custNo, custFormatted, r.addr, r.code, r.pole, ...extraVals];
+    const fields = [r.custNo, custFormatted, r.addr, r.code, r.pole, r.notFoundNote, ...extraVals];
     for (let i = 0; i < fields.length; i++) {
       const val = fields[i];
       if (val == null || val === "") continue;
@@ -2830,6 +2836,9 @@
     if (pf === "today_photo") {
       return !r._hasTodayPhoto;
     }
+    if (pf === "not_found") {
+      return !r.notFound;
+    }
     if (!hasQuickSearch && state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing) return true;
     return false;
   }
@@ -2843,7 +2852,7 @@
     if (!row) return;
     const active = state.photoStatusFilter || "all";
     const base = (state.records || []).filter(r => !r.filteredOut);
-    let noCount = 0, hasCount = 0, todayCount = 0;
+    let noCount = 0, hasCount = 0, todayCount = 0, nfCount = 0;
     base.forEach(r => {
       const cnt = r._photoCount || 0;
       if (cnt > 0) {
@@ -2852,15 +2861,18 @@
       } else {
         noCount++;
       }
+      if (r.notFound) nfCount++;
     });
     const elAll = document.getElementById("batchPfAll");
     const elNo = document.getElementById("batchPfNo");
     const elHas = document.getElementById("batchPfHas");
     const elToday = document.getElementById("batchPfToday");
+    const elNf = document.getElementById("batchPfNotFound");
     if (elAll) elAll.textContent = String(base.length);
     if (elNo) elNo.textContent = String(noCount);
     if (elHas) elHas.textContent = String(hasCount);
     if (elToday) elToday.textContent = String(todayCount);
+    if (elNf) elNf.textContent = String(nfCount);
     row.querySelectorAll(".batch-photo-filter-pill").forEach(btn => {
       btn.classList.toggle("is-active", btn.dataset.photoFilter === active);
     });
@@ -2955,6 +2967,9 @@
     if (pf === "today_photo") {
       return !activeGroup.some(item => Boolean(item.r._hasTodayPhoto));
     }
+    if (pf === "not_found") {
+      return !activeGroup.some(item => Boolean(item.r.notFound));
+    }
     if (pf === "no_photo") {
       return !activeGroup.some(item => (item.r._photoCount || 0) === 0 && !(state.hideInspected !== false && item.r.inspected));
     }
@@ -3041,19 +3056,25 @@
     }
   }
 
-  // 只在已跑狀態真的改變時才寫入 DOM class，避免每次裁切都觸發大量樣式重算
-  function applyBatchMarkerDoneClass(marker, isAllDone, force = false) {
-    const pin = (force || marker._batchDoneApplied !== isAllDone)
+  // 只在已跑或找不到狀態真的改變時才寫入 DOM class，避免每次裁切都觸發大量樣式重算
+  function applyBatchMarkerDoneClass(marker, isAllDone, force = false, hasNotFound = null) {
+    const group = marker?._batchClusterGroup;
+    const nf = hasNotFound === null ? Boolean(group && group.some(item => item.r.notFound)) : Boolean(hasNotFound);
+    const pin = (force || marker._batchDoneApplied !== isAllDone || marker._batchNotFoundApplied !== nf)
       ? marker.getElement()?.querySelector(".batch-marker-pin")
       : null;
     if (pin) {
       pin.classList.toggle("is-all-done", isAllDone);
+      pin.classList.toggle("is-not-found", nf);
       marker._batchDoneApplied = isAllDone;
+      marker._batchNotFoundApplied = nf;
     }
     const tooltipEl = marker.getTooltip?.()?.getElement?.();
-    if (tooltipEl && (force || marker._batchTooltipDoneApplied !== isAllDone)) {
+    if (tooltipEl && (force || marker._batchTooltipDoneApplied !== isAllDone || marker._batchTooltipNotFoundApplied !== nf)) {
       tooltipEl.classList.toggle("is-all-done", isAllDone);
+      tooltipEl.classList.toggle("is-not-found", nf);
       marker._batchTooltipDoneApplied = isAllDone;
+      marker._batchTooltipNotFoundApplied = nf;
     }
   }
 
@@ -3328,14 +3349,19 @@
     const isCluster = group.length > 1;
     const primaryRec = group[0].r;
     const hasDoorplate = group.some(item => item.r.locType === "doorplate");
+    const hasNotFound = group.some(item => item.r.notFound);
+    const nfClass = hasNotFound ? " is-not-found" : "";
+    const nfFirstNote = (group.find(item => item.r.notFound && item.r.notFoundNote)?.r.notFoundNote || "").trim();
+    const nfShort = nfFirstNote ? (nfFirstNote.length > 10 ? nfFirstNote.slice(0, 10) + "…" : nfFirstNote) : "找不到";
+    const nfBadgeHtml = hasNotFound ? `<span class="batch-label-not-found-badge" title="${escapeHtml(nfFirstNote || "找不到")}">❓ ${escapeHtml(nfShort)}</span>` : "";
     const badgeClass = hasDoorplate ? "is-doorplate" : (primaryRec.locType === "fallback" ? "is-fallback" : "is-grid");
     if (!isCluster) {
       const hasPhotoBadge = Boolean(primaryRec._photoCount && primaryRec._photoCount > 0);
       const photoBadgeHtml = hasPhotoBadge ? `<span class="batch-label-photo-badge" title="已拍攝 ${primaryRec._photoCount} 張相片">📷${primaryRec._photoCount > 1 ? primaryRec._photoCount : ""}</span>` : "";
       const formattedCustNo = formatCustNo(primaryRec.custNo);
       return `
-        <div class="batch-map-label ${badgeClass}">
-          <span class="batch-label-index">#${primaryRec.seqNo}</span>${photoBadgeHtml}
+        <div class="batch-map-label ${badgeClass}${nfClass}">
+          <span class="batch-label-index">#${primaryRec.seqNo}</span>${photoBadgeHtml}${nfBadgeHtml}
           <span class="batch-label-text">${escapeHtml(shortenBatchLabelAddr(primaryRec.addr, dominantDistrict) || primaryRec.code || formattedCustNo)}</span>
           ${primaryRec.pole ? `<span class="batch-label-pole">(${escapeHtml(primaryRec.pole)})</span>` : ""}
         </div>
@@ -3349,10 +3375,10 @@
     const poleName = group.find(g => g.r.pole)?.r.pole || primaryRec.code || "";
     const tagText = hasDoorplate ? `🏠 同門牌 (${group.length}表)` : `⚡ 共用變壓器 (${group.length}表)`;
     return `
-      <div class="batch-map-label ${badgeClass} is-cluster-label">
+      <div class="batch-map-label ${badgeClass} is-cluster-label${nfClass}">
         <div class="batch-map-label-header">
           <span class="batch-label-index">${indicesStr}</span>
-          ${group.some(g => g.r._photoCount > 0) ? '<span class="batch-label-photo-badge" title="群組內已有現場相片">📷</span>' : ''}
+          ${group.some(g => g.r._photoCount > 0) ? '<span class="batch-label-photo-badge" title="群組內已有現場相片">📷</span>' : ''}${nfBadgeHtml}
           <span class="batch-label-multi-badge">${tagText}</span>
         </div>
         <div class="batch-label-text">${escapeHtml(displayAddrText)}</div>
@@ -4278,8 +4304,8 @@
   function buildSingleMeterDetailHtml(r, idx) {
     const formattedCustNo = formatCustNo(r.custNo);
     const typeBadge = r.locType === "doorplate"
-      ? `<span style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;">🏠 門牌</span>`
-      : `<span style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;">⚡ 圖號</span>`;
+      ? `<span style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;white-space:nowrap;flex-shrink:0;">🏠 門牌</span>`
+      : `<span style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;white-space:nowrap;flex-shrink:0;">⚡ 圖號</span>`;
 
     const customFields = getAllCustomFields(r);
     const chips = [];
@@ -4312,24 +4338,32 @@
     ` : "";
 
     const parcelInfo = parseLandParcelInfo(r.addr);
+    const nfNoteHtml = (r.notFound && r.notFoundNote)
+      ? `<div class="v2-batch-not-found-note">❓ 找不到備註：${escapeHtml(r.notFoundNote)}</div>`
+      : "";
     return `
-      <div class="batch-popup-meter-item ${r.inspected ? 'is-inspected' : ''}" data-popup-meter-idx="${idx}" data-popup-meter-uid="${r.uid}">
+      <div class="batch-popup-meter-item ${r.inspected ? 'is-inspected' : ''} ${r.notFound ? 'is-not-found' : ''}" data-popup-meter-idx="${idx}" data-popup-meter-uid="${r.uid}">
         <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2e8f0;padding-bottom:3px;margin-bottom:4px;">
-          <strong style="color:#0f766e;font-size:12px;display:flex;align-items:center;gap:4px;">
+          <strong style="color:#0f766e;font-size:12px;display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
             #${r.seqNo} 電號 ${escapeHtml(formattedCustNo || "--")}
             ${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}
+            ${r.notFound ? '<span class="v2-batch-badge-not-found">❓ 找不到</span>' : ''}
           </strong>
           ${typeBadge}
         </div>
         <div style="color:#334155;font-size:11px;line-height:1.4;">📍 <strong>地址：</strong>${escapeHtml(r.addr || "--")}</div>
+        ${nfNoteHtml}
         ${chips.length > 0 ? `<div class="v2-batch-chips-row" style="margin-top:3px;">${chips.join("")}</div>` : ""}
         ${popupCollapseHtml}
         <!-- 多張現場拍照 -->
         ${buildBatchPhotoActionsHtml(r)}
-        <!-- 每戶卡片底部專屬操作：已跑隱藏、導航、查地號與移除按鈕 (手機排版適應) -->
+        <!-- 每戶卡片底部專屬操作：已跑、找不到、導航、查地號與移除按鈕 (2×2 整齊排版) -->
         <div class="batch-popup-item-actions${parcelInfo ? ' has-cadastre' : ''}">
           <button type="button" class="batch-popup-act-btn is-inspect ${r.inspected ? 'is-done' : ''}" data-act-uid="${r.uid}" onclick="event.stopPropagation(); window.__toggleBatchInspected?.('${r.uid}');" title="${r.inspected ? '點擊取消已跑並恢復顯示' : '標記此點已巡檢並隱藏'}">
             ${r.inspected ? '✓ 已跑(復原)' : '👁️ 標記已跑'}
+          </button>
+          <button type="button" class="batch-popup-act-btn is-not-found ${r.notFound ? 'is-active' : ''}" data-nf-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchNotFound?.('${escapeHtml(r.uid)}');" title="${r.notFound ? '點擊編輯或取消找不到標記' : '標記此點找不到（可加備註）'}">
+            ${r.notFound ? '❓ 找不到(編輯)' : '❓ 找不到'}
           </button>
           <a class="batch-popup-act-btn is-nav popup-navigation-link" href="${googleNavUrl(r.lat, r.lng)}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="以 Google Maps 導航至此電表精確座標">
             🗺️ 導航
@@ -4412,7 +4446,8 @@
       const badgeClass = hasDoorplate ? "is-doorplate" : (primaryRec.locType === "fallback" ? "is-fallback" : "is-grid");
 
       const isAllDone = group.every(item => item.r.inspected);
-      const doneClass = isAllDone ? "is-all-done" : "";
+      const hasNotFound = group.some(item => item.r.notFound);
+      const doneClass = [isAllDone ? "is-all-done" : "", hasNotFound ? "is-not-found" : ""].filter(Boolean).join(" ");
 
       // 1. Marker DivIcon 圖標 (永久固定原始序號)
       const pinMainText = `${primaryRec.seqNo}`;
@@ -4509,8 +4544,8 @@
   // 渲染分頁 2 的結果卡片
   function buildBatchCardBadgesHtml(r) {
     const typeBadge = r.locType === "doorplate"
-      ? `<span style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;">🏠 門牌</span>`
-      : `<span style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;">⚡ 圖號</span>`;
+      ? `<span style="background:#ecfdf5;color:#065f46;border:1px solid #a7f3d0;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;white-space:nowrap;flex-shrink:0;">🏠 門牌</span>`
+      : `<span style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;font-size:10px;padding:1px 5px;border-radius:4px;font-weight:700;white-space:nowrap;flex-shrink:0;">⚡ 圖號</span>`;
     const sharedBadge = (r._clusterSize && r._clusterSize > 1)
       ? `<span class="v2-batch-badge-shared" title="與其他 ${r._clusterSize - 1} 戶共用同一變壓器/桿位座標">⚡ 同變壓器 (${r._clusterSize}戶)</span>`
       : "";
@@ -4557,19 +4592,28 @@
 
     const navUrl = (Number.isFinite(r.lat) && Number.isFinite(r.lng)) ? googleNavUrl(r.lat, r.lng) : "";
     const parcelInfo = parseLandParcelInfo(r.addr);
+    const nfNoteHtml = (r.notFound && r.notFoundNote)
+      ? `<div class="v2-batch-not-found-note">❓ 找不到備註：${escapeHtml(r.notFoundNote)}</div>`
+      : "";
     const holdBarHtml = (state.hideInspected !== false && r.inspected && r._keepVisibleWhileEditing)
       ? `<div class="batch-editing-hold-bar"><span>📸 已標記已跑，暫保留供續拍第 2 張或刪照</span><button type="button" class="batch-editing-hold-btn" onclick="event.stopPropagation(); window.__finishEditingBatchPhoto?.('${escapeHtml(r.uid)}');">✓ 完成隱藏</button></div>`
       : "";
 
     return `
+      ${nfNoteHtml}
       ${chips.length > 0 ? `<div class="v2-batch-chips-row">${chips.join("")}</div>` : ""}
       ${cardCollapseHtml}
       ${buildBatchPhotoActionsHtml(r)}
       ${holdBarHtml}
       <div class="v2-batch-item-footer">
-        <button type="button" class="batch-item-act-btn is-inspect ${r.inspected ? 'is-done' : ''}" data-act-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchInspected?.('${escapeHtml(r.uid)}');" title="${r.inspected ? '點擊取消已跑並恢復顯示' : '標記此點已巡檢並隱藏'}">
-          ${r.inspected ? '✓ 已跑 (點擊復原)' : '👁️ 標記已跑'}
-        </button>
+        <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="batch-item-act-btn is-inspect ${r.inspected ? 'is-done' : ''}" data-act-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchInspected?.('${escapeHtml(r.uid)}');" title="${r.inspected ? '點擊取消已跑並恢復顯示' : '標記此點已巡檢並隱藏'}">
+            ${r.inspected ? '✓ 已跑 (復原)' : '👁️ 標記已跑'}
+          </button>
+          <button type="button" class="batch-item-act-btn is-not-found ${r.notFound ? 'is-active' : ''}" data-nf-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__toggleBatchNotFound?.('${escapeHtml(r.uid)}');" title="${r.notFound ? '點擊編輯或取消找不到標記' : '標記此點找不到（可加備註）'}">
+            ${r.notFound ? '❓ 找不到(編輯)' : '❓ 找不到'}
+          </button>
+        </div>
         <div style="display:flex;gap:4px;align-items:center;">
           ${parcelInfo ? `
             <button type="button" class="batch-item-act-btn is-cadastre" data-cadastre-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__lookupBatchCadastre?.('${escapeHtml(r.uid)}');" title="以地籍圖套繪「${escapeHtml(parcelInfo.sectionName)} ${escapeHtml(parcelInfo.parcelNo)} 地號」">
@@ -4602,6 +4646,7 @@
     const cls = [
       "v2-batch-item",
       r.inspected ? "is-inspected" : "",
+      r.notFound ? "is-not-found" : "",
       isExpanded ? "is-expanded" : "",
       isEditingHold ? "has-editing-hold" : ""
     ].filter(Boolean).join(" ");
@@ -4610,7 +4655,7 @@
       <div class="${cls}" data-meter-idx="${idx}" data-meter-uid="${escapeHtml(r.uid)}" data-card-hydrated="${shouldHydrate ? '1' : '0'}">
         <div class="v2-batch-item-title">
           <span class="v2-batch-item-title-text">
-            ${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}#${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
+            ${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}${r.notFound ? '<span class="v2-batch-badge-not-found">❓ 找不到</span>' : ''}#${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
           </span>
           <div class="v2-batch-compact-actions">
             <button type="button" class="batch-compact-act-btn is-photo ${photoCnt > 0 ? 'has-photos' : ''}" data-compact-photo-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto?.('${escapeHtml(r.uid)}');" title="現場拍照">📷${photoCnt > 0 ? photoCnt : ''}</button>
@@ -4951,7 +4996,10 @@
   function setRecordInspectedState(record, isInspected) {
     if (!record) return;
     record.inspected = Boolean(isInspected);
-    if (!record.inspected) {
+    if (record.inspected) {
+      record.notFound = false;
+      record.notFoundNote = "";
+    } else {
       record._keepVisibleWhileEditing = false;
     }
     record.inspectDate = record.inspected ? (record.inspectDate || new Date().toLocaleString("zh-TW")) : "";
@@ -4968,7 +5016,92 @@
     updateCardInspectedUI(record);
     updateMarkerInspectedUI(record);
     updatePopupInspectedUI(record);
+    updateRecordMarkerLabel(record);
     updateSummaryBadges();
+    updatePhotoFilterUI();
+  }
+
+  function setRecordNotFoundState(record, isNotFound, note = "") {
+    if (!record) return;
+    record.notFound = Boolean(isNotFound);
+    record.notFoundNote = record.notFound ? String(note || "").trim().slice(0, 60) : "";
+    if (record.notFound) {
+      record.inspected = false;
+      record._keepVisibleWhileEditing = false;
+      record.inspectDate = "";
+    }
+
+    if (state.isReadOnlyShare) {
+      saveGuestInspectedState();
+    } else {
+      try {
+        localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(getCleanRecords()));
+      } catch (e) {}
+    }
+
+    updateCardInspectedUI(record);
+    updateMarkerInspectedUI(record);
+    updatePopupInspectedUI(record);
+    updateRecordMarkerLabel(record);
+    updateSummaryBadges();
+    updatePhotoFilterUI();
+  }
+
+  function promptToggleRecordNotFound(uid) {
+    const record = state.records.find(r => r.uid === uid);
+    if (!record) return;
+    const curNote = record.notFound ? String(record.notFoundNote || "").trim() : "";
+    const targetDesc = `#${record.seqNo} ${record.addr || record.code || formatCustNo(record.custNo)}`;
+
+    if (window.GlobalModal && window.GlobalModal.show) {
+      const wasNotFound = Boolean(record.notFound);
+      const modalOpts = {
+        title: wasNotFound ? "❓ 編輯「找不到」備註" : "❓ 標記為「找不到」",
+        content: `
+          <div style="font-size:13px;line-height:1.5;color:#334155;">
+            <div style="margin-bottom:8px;color:#475569;font-weight:700;">${escapeHtml(targetDesc)}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+              <button type="button" id="bmNfPresetMeterReader" class="bm-nf-preset-chip${curNote === "待問抄表員" ? " is-selected" : ""}" onclick="event.preventDefault(); const inp=document.getElementById('bmNotFoundNoteInput'); if(!inp)return; const same=inp.value.trim()==='待問抄表員'; inp.value=same?'':'待問抄表員'; this.classList.toggle('is-selected', !same); inp.focus();">📋 待問抄表員</button>
+            </div>
+            <input id="bmNotFoundNoteInput" type="text" maxlength="60" placeholder="自訂文字（可留空，或點上方「待問抄表員」）" value="${escapeHtml(curNote)}" oninput="const c=document.getElementById('bmNfPresetMeterReader'); if(c) c.classList.toggle('is-selected', this.value.trim()==='待問抄表員');"
+              style="width:100%;margin-top:4px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;box-sizing:border-box;" />
+            <div style="margin-top:6px;font-size:11px;color:#64748b;">※ 標記「找不到」時會留在畫面上提醒（不會跟已跑一起隱藏）。</div>
+          </div>
+        `,
+        type: "confirm",
+        confirmText: wasNotFound ? "💾 儲存備註" : "❓ 確認標記找不到",
+        cancelText: "取消",
+        onConfirm: () => {
+          const noteVal = (document.getElementById("bmNotFoundNoteInput")?.value || "").trim().slice(0, 60);
+          setRecordNotFoundState(record, true, noteVal);
+          showToast(`❓ 已標記 #${record.seqNo} 找不到${noteVal ? `（${noteVal}）` : ""}`);
+        },
+        onCancel: () => {}
+      };
+      if (wasNotFound) {
+        modalOpts.discardText = "↩ 取消找不到標記";
+        modalOpts.onDiscard = () => {
+          setRecordNotFoundState(record, false, "");
+          showToast(`✓ 已取消 #${record.seqNo} 找不到標記`);
+        };
+      }
+      window.GlobalModal.show(modalOpts);
+      return;
+    }
+
+    const ans = window.prompt(
+      `${targetDesc}\n輸入找不到備註（可直接輸入「待問抄表員」或自訂文字；留空清除）：`,
+      curNote || "待問抄表員"
+    );
+    if (ans === null) return;
+    const trimmed = ans.trim();
+    if (!trimmed && record.notFound) {
+      setRecordNotFoundState(record, false, "");
+      showToast(`✓ 已取消 #${record.seqNo} 找不到標記`);
+    } else {
+      setRecordNotFoundState(record, true, trimmed);
+      showToast(`❓ 已標記 #${record.seqNo} 找不到${trimmed ? `（${trimmed}）` : ""}`);
+    }
   }
 
   const _batchThumbUrlsByUid = new Map();
@@ -6505,6 +6638,23 @@
 
     const csvContent = "\uFEFF" + photoCsvRows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
     zip.file("現場相片明細清單.csv", csvContent, { compression: "DEFLATE", compressionOptions: { level: 6 } });
+
+    const notFoundRecs = (state.records || []).filter(r => r.notFound);
+    if (notFoundRecs.length > 0) {
+      const nfRows = [
+        ["編號", "電號", "用電地址", "土木設備", "圖號座標", "找不到備註"],
+        ...notFoundRecs.map(r => [
+          r.seqNo || "",
+          formatCustNo(r.custNo) || "",
+          r.addr || "",
+          r.pole || "",
+          r.code || "",
+          r.notFoundNote || ""
+        ])
+      ];
+      const nfCsv = "\uFEFF" + nfRows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
+      zip.file("找不到清單.csv", nfCsv, { compression: "DEFLATE", compressionOptions: { level: 6 } });
+    }
 
     const zipBlob = await zip.generateAsync(
       { type: "blob", compression: "DEFLATE", compressionOptions: { level: 6 } },
@@ -8995,7 +9145,7 @@
       const extraKeyList = Array.from(allExtraKeys);
 
       const headerRow = [
-        "編號", "電號", "用電地址", "土木設備(桿名)", "圖號座標", "電表表號", "檢定期限", "定位型態", "巡檢狀態",
+        "編號", "電號", "用電地址", "土木設備(桿名)", "圖號座標", "電表表號", "檢定期限", "定位型態", "巡檢狀態", "找不到備註",
         ...extraKeyList,
         "緯度(Lat)", "經度(Lng)", "Google導航網址"
       ];
@@ -9011,7 +9161,8 @@
           r.meterNo || "",
           r.inspectTerm || "",
           r.locLabel || "",
-          r.inspected ? "已巡檢(已跑)" : "待巡檢"
+          r.notFound ? "找不到" : (r.inspected ? "已巡檢(已跑)" : "待巡檢"),
+          r.notFound ? (r.notFoundNote || "") : ""
         ];
         extraKeyList.forEach(k => {
           row.push(r.extra?.[k] || "");
@@ -9045,6 +9196,8 @@
         r.uid = "bm_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8) + "_" + r.seqNo;
       }
       r.inspected = Boolean(r.inspected);
+      r.notFound = r.inspected ? false : Boolean(r.notFound);
+      r.notFoundNote = r.notFound ? String(r.notFoundNote || "").trim().slice(0, 60) : "";
       if (!r.addr && (r.address || r.fullAddress || r.rawAddress || r.name || r.title)) {
         r.addr = r.address || r.fullAddress || r.rawAddress || r.name || r.title;
       }
@@ -9084,6 +9237,8 @@
       seqNo: r.seqNo,
       uid: r.uid,
       inspected: Boolean(r.inspected),
+      notFound: r.inspected ? false : Boolean(r.notFound),
+      notFoundNote: (r.notFound && !r.inspected) ? String(r.notFoundNote || "").trim().slice(0, 60) : "",
       custNo: r.custNo || "",
       addr: r.addr || "",
       pole: r.pole || "",
@@ -9315,8 +9470,11 @@
         const merged = state.records.map(r => {
           const k = getKey(r);
           const match = incomingMap.get(k);
-          if (match && match.inspected !== undefined) {
-            return { ...r, inspected: Boolean(match.inspected) };
+          if (match && (match.inspected !== undefined || match.notFound !== undefined)) {
+            const nextInsp = match.inspected !== undefined ? Boolean(match.inspected) : Boolean(r.inspected);
+            const nextNf = nextInsp ? false : (match.notFound !== undefined ? Boolean(match.notFound) : Boolean(r.notFound));
+            const nextNote = nextNf ? String(match.notFoundNote !== undefined ? match.notFoundNote : (r.notFoundNote || "")).trim().slice(0, 60) : "";
+            return { ...r, inspected: nextInsp, notFound: nextNf, notFoundNote: nextNote };
           }
           return r;
         });
@@ -9927,8 +10085,9 @@
     });
   }
 
-  // 標記已跑切換 (依永久 uid 鎖定)
+  // 標記已跑 / 找不到切換 (依永久 uid 鎖定)
   window.__toggleBatchInspected = function(uid) { toggleRecordInspected(uid); };
+  window.__toggleBatchNotFound = function(uid) { promptToggleRecordNotFound(uid); };
   window.__removeBatchMeter = function(uid) { removeRecordByUid(uid); };
 
   window.__toggleBatchCardExpand = function(uid) {
@@ -9970,6 +10129,26 @@
     }
   }
 
+  function syncNotFoundNoteDOM(container, record, anchorSelector) {
+    if (!container || !record) return;
+    let noteEl = container.querySelector(".v2-batch-not-found-note");
+    if (record.notFound && record.notFoundNote) {
+      if (!noteEl) {
+        noteEl = document.createElement("div");
+        noteEl.className = "v2-batch-not-found-note";
+        const anchor = anchorSelector ? container.querySelector(anchorSelector) : null;
+        if (anchor && anchor.parentNode) {
+          anchor.parentNode.insertBefore(noteEl, anchor);
+        } else {
+          container.appendChild(noteEl);
+        }
+      }
+      noteEl.textContent = `❓ 找不到備註：${record.notFoundNote}`;
+    } else if (noteEl) {
+      noteEl.remove();
+    }
+  }
+
       // --- 局部精準更新 (O(1)) 效能核心：直接更新對應 DOM 與 Marker，避免全量重繪 ---
   function updateCardInspectedUI(record) {
     const card = document.querySelector(`.v2-batch-item[data-meter-uid="${record.uid}"]`);
@@ -9981,12 +10160,20 @@
     }
 
     card.classList.toggle("is-inspected", record.inspected);
+    card.classList.toggle("is-not-found", Boolean(record.notFound));
 
     const btn = card.querySelector(".batch-item-act-btn.is-inspect");
     if (btn) {
       btn.classList.toggle("is-done", record.inspected);
-      btn.textContent = record.inspected ? "✓ 已跑 (點擊復原)" : "👁️ 標記已跑";
+      btn.textContent = record.inspected ? "✓ 已跑 (復原)" : "👁️ 標記已跑";
       btn.title = record.inspected ? "點擊取消已跑並恢復顯示" : "標記此點已巡檢並隱藏";
+    }
+
+    const nfBtn = card.querySelector(".batch-item-act-btn.is-not-found");
+    if (nfBtn) {
+      nfBtn.classList.toggle("is-active", Boolean(record.notFound));
+      nfBtn.textContent = record.notFound ? "❓ 找不到(編輯)" : "❓ 找不到";
+      nfBtn.title = record.notFound ? "點擊編輯或取消找不到標記" : "標記此點找不到（可加備註）";
     }
 
     const titleSpan = card.querySelector(".v2-batch-item-title > span");
@@ -10000,8 +10187,20 @@
       } else if (!record.inspected && badge) {
         badge.remove();
       }
+      let nfBadge = titleSpan.querySelector(".v2-batch-badge-not-found");
+      if (record.notFound && !nfBadge) {
+        const span = document.createElement("span");
+        span.className = "v2-batch-badge-not-found";
+        span.textContent = "❓ 找不到";
+        titleSpan.prepend(span);
+      } else if (!record.notFound && nfBadge) {
+        nfBadge.remove();
+      }
     }
 
+    if (card.dataset.cardHydrated === "1") {
+      syncNotFoundNoteDOM(card, record, ".v2-batch-chips-row, .v2-batch-card-details, .batch-card-photo-actions, .v2-batch-item-footer");
+    }
     syncHoldBarDOM(card, record, "📸 已標記已跑，暫保留供續拍第 2 張或刪照");
     card.style.display = shouldHideRecordCard(record) ? "none" : "";
   }
@@ -10011,12 +10210,20 @@
     if (!popupCard) return;
 
     popupCard.classList.toggle("is-inspected", record.inspected);
+    popupCard.classList.toggle("is-not-found", Boolean(record.notFound));
 
     const btn = popupCard.querySelector(".batch-popup-act-btn.is-inspect");
     if (btn) {
       btn.classList.toggle("is-done", record.inspected);
       btn.textContent = record.inspected ? "✓ 已跑(復原)" : "👁️ 標記已跑";
       btn.title = record.inspected ? "點擊取消已跑並恢復顯示" : "標記此點已巡檢並隱藏";
+    }
+
+    const nfBtn = popupCard.querySelector(".batch-popup-act-btn.is-not-found");
+    if (nfBtn) {
+      nfBtn.classList.toggle("is-active", Boolean(record.notFound));
+      nfBtn.textContent = record.notFound ? "❓ 找不到(編輯)" : "❓ 找不到";
+      nfBtn.title = record.notFound ? "點擊編輯或取消找不到標記" : "標記此點找不到（可加備註）";
     }
 
     const titleStrong = popupCard.querySelector("strong");
@@ -10030,8 +10237,18 @@
       } else if (!record.inspected && badge) {
         badge.remove();
       }
+      let nfBadge = titleStrong.querySelector(".v2-batch-badge-not-found");
+      if (record.notFound && !nfBadge) {
+        const newBadge = document.createElement("span");
+        newBadge.className = "v2-batch-badge-not-found";
+        newBadge.textContent = "❓ 找不到";
+        titleStrong.appendChild(newBadge);
+      } else if (!record.notFound && nfBadge) {
+        nfBadge.remove();
+      }
     }
 
+    syncNotFoundNoteDOM(popupCard, record, ".v2-batch-chips-row, .batch-popup-collapse, .batch-card-photo-actions, .batch-popup-item-actions");
     syncHoldBarDOM(popupCard, record, "📸 已標記已跑（關閉彈窗後自動隱藏）");
   }
 
@@ -10040,6 +10257,7 @@
 
     const group = record.marker._batchClusterGroup || [{ r: record }];
     const isClusterAllDone = group.every(g => g.r.inspected);
+    const hasNotFound = group.some(g => g.r.notFound);
     const map = getMap();
     const bounds = map ? map.getBounds().pad(0.25) : null;
     const inView = bounds ? bounds.contains(record.marker.getLatLng()) : true;
@@ -10054,14 +10272,14 @@
       return;
     }
 
-    // 保留或還原可視範圍內點位，並同步已跑半透明標記樣式
+    // 保留或還原可視範圍內點位，並同步已跑/找不到標記樣式
     if (inView) {
       if (!state.layerGroup.hasLayer(record.marker)) {
         state.layerGroup.addLayer(record.marker);
         syncBatchMarkerTooltip(record.marker);
       }
     }
-    applyBatchMarkerDoneClass(record.marker, isClusterAllDone, true);
+    applyBatchMarkerDoneClass(record.marker, isClusterAllDone, true, hasNotFound);
   }
 
   // 標記已跑切換 (O(1) 局部即時更新)
@@ -10337,8 +10555,24 @@
     try {
       const inspectedSeqNos = state.records.filter(r => r.inspected).map(r => r.seqNo);
       localStorage.setItem(getShareInspectedKey(state.shareHash), JSON.stringify(inspectedSeqNos));
+      const notFoundMap = {};
+      state.records.forEach(r => {
+        if (r.notFound) notFoundMap[String(r.seqNo)] = String(r.notFoundNote || "").trim().slice(0, 60);
+      });
+      localStorage.setItem(getShareNotFoundKey(state.shareHash), JSON.stringify(notFoundMap));
       touchShareRegistry(state.shareHash, state.shareTitle);
     } catch (e) {}
+  }
+
+  function loadGuestNotFoundMap(shareHash) {
+    try {
+      const raw = localStorage.getItem(getShareNotFoundKey(shareHash));
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      return (obj && typeof obj === "object" && !Array.isArray(obj)) ? obj : null;
+    } catch {
+      return null;
+    }
   }
 
   function applyDeterministicShareUids(records, shareHash) {
@@ -10942,6 +11176,16 @@
             if (guestSet.has(r.seqNo)) r.inspected = true;
           });
         }
+        const guestNfMap = loadGuestNotFoundMap(state.shareHash);
+        if (guestNfMap) {
+          state.records.forEach(r => {
+            const k = String(r.seqNo);
+            if (!r.inspected && Object.prototype.hasOwnProperty.call(guestNfMap, k)) {
+              r.notFound = true;
+              r.notFoundNote = String(guestNfMap[k] || "").trim().slice(0, 60);
+            }
+          });
+        }
         touchShareRegistry(state.shareHash, state.shareTitle);
 
         hideBackgroundPoleLabels();
@@ -11009,6 +11253,16 @@
       if (guestSet) {
         state.records.forEach(r => {
           if (guestSet.has(r.seqNo)) r.inspected = true;
+        });
+      }
+      const guestNfMap = loadGuestNotFoundMap(state.shareHash);
+      if (guestNfMap) {
+        state.records.forEach(r => {
+          const k = String(r.seqNo);
+          if (!r.inspected && Object.prototype.hasOwnProperty.call(guestNfMap, k)) {
+            r.notFound = true;
+            r.notFoundNote = String(guestNfMap[k] || "").trim().slice(0, 60);
+          }
         });
       }
       touchShareRegistry(state.shareHash, "");
