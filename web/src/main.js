@@ -1,6 +1,11 @@
 import "./modules/modal.js";
 import "./modules/coords.js";
 import "./modules/constants.js";
+import {
+  INSPECTION_CARD_FILE,
+  createInspectionCardDetailHtml,
+  createInspectionCardHtml,
+} from "./modules/inspection-report.js";
 const { STORAGE_KEY, LEGACY_STORAGE_KEYS, PHOTO_DB_NAME, PHOTO_DB_VERSION, PHOTO_STORE_NAME, DRAFT_STORE_NAME, APP_DATA_STORE_NAME,
         DRAFT_ACTIVE_ID, EQUIPMENT_CACHE_ID, BACKUP_SUMMARY_KEY, BACKUP_FORMAT_VERSION, MAX_DIRECT_POINTS, MAX_ROUTE_POINTS } = window;
 // 開機旗標：index.html 內聯腳本用它判斷主程式是否成功載入（版本錯位時提示重整）
@@ -2338,7 +2343,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.58-tn";
+          verLink.textContent = "系統版本：v2.8.59-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -4508,528 +4513,12 @@ window.__appBooted = true;
         return String(path).split("/").map(part => encodeURIComponent(part)).join("/");
       }
 
-      const INSPECTION_CARD_FILE = "inspection-card.html";
-
       function inspectionCardDetailPath(photoId) {
         return `cards/${zipPathPart(photoId)}.html`;
       }
 
       function inspectionCardLinkTarget(photoId) {
         return excelPhotoLinkTarget(inspectionCardDetailPath(photoId));
-      }
-
-      function createInspectionCardDetailHtml(card) {
-        const cardData = JSON.stringify({
-          name: card.name || "",
-          code: card.code || "",
-          defect: card.defect || "",
-          photoPath: `../${card.photoPath || ""}`,
-          listPath: `../${INSPECTION_CARD_FILE}?return=${encodeURIComponent(card.id || "")}`,
-        })
-          .replace(/</g, "\\u003c")
-          .replace(/>/g, "\\u003e")
-          .replace(/&/g, "\\u0026")
-          .replace(/\u2028/g, "\\u2028")
-          .replace(/\u2029/g, "\\u2029");
-        return `<!doctype html>
-<html lang="zh-Hant">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>巡檢卡</title>
-  <style>
-    :root { color-scheme: light; --accent: #087f8c; --bg: #eef2f5; --text: #17202a; --line: #d9e1e8; }
-    * { box-sizing: border-box; }
-    body { background: var(--bg); color: var(--text); font-family: "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif; margin: 0; }
-    main { margin: 0 auto; max-width: 980px; padding: 24px 16px 40px; }
-    .card { background: #fff; border: 1px solid var(--line); box-shadow: 0 8px 28px rgba(22, 36, 52, 0.13); overflow: hidden; }
-    .card-head { background: var(--accent); color: #fff; padding: 14px 20px; }
-    .card-head h1 { font-size: 22px; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
-    .photo-frame { background: #fff; padding: 8px; text-align: center; flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-    .photo-frame img { display: block; height: 100%; max-height: 100%; width: auto; max-width: 100%; object-fit: contain; }
-    .details { border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 10px 20px 12px; }
-    .detail { font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; flex: 1 1 160px; }
-    .stamp-boxes { display: flex; gap: 0; flex: 0 0 auto; border: 2px solid #333; }
-    .stamp-box { width: 80px; display: flex; flex-direction: column; }
-    .stamp-box + .stamp-box { border-left: 2px solid #333; }
-    .stamp-label { text-align: center; font-size: 13px; font-weight: 700; color: #333; border-bottom: 2px solid #333; padding: 4px 0; flex: 0 0 auto; }
-    .stamp-area { flex: 0 0 auto; height: 44px; }
-    .screen-actions { display: flex; gap: 8px; margin-bottom: 14px; }
-    .back, .print-card { background: #fff; border: 1px solid var(--line); color: #075d67; display: inline-block; font-weight: 800; padding: 8px 12px; text-decoration: none; }
-    .print-card { background: var(--accent); border-color: var(--accent); color: #fff; cursor: pointer; }
-    @media print {
-      :root { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      body { background: #fff; margin: 0; }
-      main { max-width: none; padding: 0; }
-      .screen-actions { display: none !important; }
-      .card { border: 0; box-shadow: none; display: flex; flex-direction: column; height: 100vh; height: 100dvh; page-break-after: always; page-break-inside: avoid; break-after: page; break-inside: avoid; }
-      .card-head { background: #087f8c !important; color: #fff !important; flex: 0 0 auto; }
-      .photo-frame { flex: 1 1 0; min-height: 0; }
-      .photo-frame img { max-height: 100%; }
-      .details { flex: 0 0 auto; }
-    }
-    @media (max-width: 600px) { main { padding: 12px 10px 28px; } .card-head { padding: 12px 14px; } .card-head h1 { font-size: 18px; } .photo-frame { padding: 6px; } .details { padding: 8px 14px; } .detail { font-size: 14px; } .stamp-box { width: 64px; } .stamp-area { height: 36px; } .stamp-label { font-size: 12px; } .screen-actions { flex-wrap: wrap; } }
-  </style>
-</head>
-<body>
-  <main id="app"></main>
-  <script>
-    (() => {
-      const card = ${cardData};
-      const app = document.getElementById("app");
-      const text = (tag, value, className = "") => {
-        const element = document.createElement(tag);
-        if (className) element.className = className;
-        element.textContent = value;
-        return element;
-      };
-      const actions = document.createElement("div");
-      actions.className = "screen-actions";
-      const back = document.createElement("a");
-      back.className = "back";
-      back.href = card.listPath;
-      back.textContent = "返回巡檢卡列表";
-      const print = document.createElement("button");
-      print.className = "print-card";
-      print.type = "button";
-      print.textContent = "列印巡檢卡";
-      print.addEventListener("click", () => window.print());
-      actions.append(back, print);
-      const section = document.createElement("article");
-      section.className = "card";
-      const head = document.createElement("header");
-      head.className = "card-head";
-      head.append(text("h1", card.name || card.code || "巡檢紀錄"));
-      const photoFrame = document.createElement("div");
-      photoFrame.className = "photo-frame";
-      const image = document.createElement("img");
-      image.src = card.photoPath;
-      image.alt = card.name || card.code || "巡檢照片";
-      photoFrame.append(image);
-      const details = document.createElement("section");
-      details.className = "details";
-      details.append(text("div", "圖號：" + (card.code || "未填寫"), "detail"));
-      details.append(text("div", "改善事項：" + (card.defect || "未填寫"), "detail"));
-      const stampBoxes = document.createElement("div");
-      stampBoxes.className = "stamp-boxes";
-      stampBoxes.innerHTML = '<div class="stamp-box"><div class="stamp-label">巡視</div><div class="stamp-area"></div></div><div class="stamp-box"><div class="stamp-label">改修</div><div class="stamp-area"></div></div>';
-      details.append(stampBoxes);
-      section.append(head, photoFrame, details);
-      app.append(actions, section);
-      document.title = (card.name || card.code || "巡檢卡") + " | 巡檢卡";
-    })();
-  <\/script>
-</body>
-</html>`;
-      }
-
-      function createInspectionCardHtml(cards, folders = []) {
-        const cardData = JSON.stringify({ cards, folders })
-          .replace(/</g, "\\u003c")
-          .replace(/>/g, "\\u003e")
-          .replace(/&/g, "\\u0026")
-          .replace(/\u2028/g, "\\u2028")
-          .replace(/\u2029/g, "\\u2029");
-        return `<!doctype html>
-<html lang="zh-Hant">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>巡檢卡</title>
-  <style>
-    :root { color-scheme: light; --accent: #087f8c; --bg: #eef2f5; --text: #17202a; --line: #d9e1e8; }
-    * { box-sizing: border-box; }
-    body { background: var(--bg); color: var(--text); font-family: "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif; margin: 0; }
-    main { margin: 0 auto; max-width: 980px; padding: 24px 16px 40px; }
-    .card { background: #fff; border: 1px solid var(--line); box-shadow: 0 8px 28px rgba(22, 36, 52, 0.13); overflow: hidden; }
-    .card-head { background: var(--accent); color: #fff; padding: 18px 22px; }
-    .card-head h1 { font-size: 24px; line-height: 1.35; margin: 0; overflow-wrap: anywhere; }
-    .photo-frame { background: #fff; padding: 20px; text-align: center; }
-    .photo-frame img { display: block; height: auto; margin: 0 auto; max-height: 72vh; max-width: 100%; object-fit: contain; }
-    .details { border-top: 1px solid var(--line); display: grid; gap: 10px; padding: 18px 22px 22px; }
-    .detail { font-size: 18px; line-height: 1.55; overflow-wrap: anywhere; }
-    .screen-toolbar { align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 2px 10px rgba(22, 36, 52, 0.06); display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; margin-bottom: 12px; padding: 12px 14px; }
-    .screen-toolbar h1 { font-size: 22px; margin: 0; }
-    .screen-toolbar-actions, .screen-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-    .screen-toolbar button, .screen-actions button, .screen-actions a { background: #fff; border: 1px solid var(--line); border-radius: 8px; color: #075d67; cursor: pointer; display: inline-block; font-weight: 800; min-height: 36px; padding: 8px 12px; text-decoration: none; }
-    .screen-toolbar button:hover, .screen-actions button:hover { background: #eef8f9; }
-    .screen-toolbar button.primary, .screen-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .screen-toolbar button.primary:hover, .screen-actions button.primary:hover { background: #075d67; }
-    .selection-summary { color: #687584; font-size: 13px; margin-right: auto; }
-    .folder-group { background: #fff; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; overflow: hidden; }
-    .folder-group.depth-1 { margin-left: 18px; }
-    .folder-group.depth-2 { margin-left: 36px; }
-    .folder-group-head { align-items: center; background: #f8fafc; border-bottom: 1px solid var(--line); display: flex; gap: 8px; min-height: 46px; padding: 8px 12px; }
-    .folder-group-head.is-clickable { cursor: pointer; user-select: none; }
-    .folder-group-head.is-clickable:hover { background: #e9f4f6; }
-    .folder-group-head.is-clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .folder-group-head strong { flex: 1; overflow-wrap: anywhere; }
-    .folder-group-count { color: #687584; font-size: 12px; }
-    .folder-toggle { background: #fff; border: 1px solid var(--line); border-radius: 8px; color: #075d67; cursor: pointer; flex: 0 0 auto; font-size: 13px; font-weight: 800; min-height: 32px; padding: 5px 9px; }
-    .folder-records { display: grid; gap: 8px; padding: 10px; }
-    .folder-records[hidden] { display: none; }
-    .folder-record { align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; display: flex; gap: 8px; padding: 10px; }
-    .folder-record:hover { background: #f6fbfc; }
-    .folder-record a { color: #075d67; display: grid; gap: 4px; min-width: 0; text-decoration: none; }
-    .folder-record a:hover { background: #eef8f9; }
-    .record-title { font-weight: 800; overflow-wrap: anywhere; }
-    .record-defect { color: #5f4a16; font-size: 14px; overflow-wrap: anywhere; }
-    .folder-record input, .folder-group-head input { flex: 0 0 auto; height: 20px; margin: 2px 0 0; width: 20px; }
-    .empty { background: #fff; border: 1px solid var(--line); color: #687584; padding: 22px; }
-    .print-view-title { margin: 0 0 12px; }
-    .inspection-card { background: #fff; border: 1px solid var(--line); box-shadow: 0 8px 28px rgba(22, 36, 52, 0.13); margin-bottom: 18px; overflow: hidden; }
-    .card-head { background: var(--accent); color: #fff; padding: 14px 20px; }
-    .card-head h2 { font-size: 22px; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
-    .photo-frame { background: #fff; padding: 8px; text-align: center; flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-    .photo-frame img { display: block; height: 100%; max-height: 100%; width: auto; max-width: 100%; object-fit: contain; }
-    .details { border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 10px 20px 12px; }
-    .detail { font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; flex: 1 1 160px; }
-    .stamp-boxes { display: flex; gap: 0; flex: 0 0 auto; border: 2px solid #333; }
-    .stamp-box { width: 80px; display: flex; flex-direction: column; }
-    .stamp-box + .stamp-box { border-left: 2px solid #333; }
-    .stamp-label { text-align: center; font-size: 13px; font-weight: 700; color: #333; border-bottom: 2px solid #333; padding: 4px 0; flex: 0 0 auto; }
-    .stamp-area { flex: 0 0 auto; height: 44px; }
-    .back { background: #fff; border: 1px solid var(--line); color: #075d67; display: inline-block; font-weight: 800; padding: 8px 12px; text-decoration: none; }
-    @media print {
-      :root { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      body { background: #fff; margin: 0; }
-      main { max-width: none; padding: 0; }
-      .screen-toolbar, .screen-actions, .folder-group, .print-view-title { display: none !important; }
-      .inspection-card { border: 0; box-shadow: none; display: flex; flex-direction: column; height: 100vh; height: 100dvh; margin: 0; page-break-after: always; page-break-inside: avoid; break-after: page; break-inside: avoid; }
-      .inspection-card:last-child { page-break-after: auto; break-after: auto; }
-      .card-head { background: #087f8c !important; color: #fff !important; flex: 0 0 auto; }
-      .photo-frame { flex: 1 1 0; min-height: 0; }
-      .photo-frame img { max-height: 100%; }
-      .details { flex: 0 0 auto; }
-    }
-    @media (max-width: 600px) { main { padding: 12px 10px 28px; } .screen-toolbar { align-items: stretch; } .screen-toolbar h1 { font-size: 20px; } .screen-toolbar-actions { width: 100%; } .screen-toolbar button { flex: 1 1 140px; } .folder-group.depth-1 { margin-left: 10px; } .folder-group.depth-2 { margin-left: 20px; } .folder-record { padding: 9px; } .card-head { padding: 12px 14px; } .card-head h2 { font-size: 18px; } .photo-frame { padding: 6px; } .details { padding: 8px 14px; } .detail { font-size: 14px; } .stamp-box { width: 64px; } .stamp-area { height: 36px; } .stamp-label { font-size: 12px; } }
-  </style>
-</head>
-<body>
-  <main id="app"></main>
-  <script>
-    (() => {
-      const payload = ${cardData};
-      const cards = Array.isArray(payload.cards) ? payload.cards : [];
-      const folders = Array.isArray(payload.folders) ? payload.folders : [];
-      const app = document.getElementById("app");
-      const selectedIds = new Set();
-      const text = (tag, value, className = "") => {
-        const element = document.createElement(tag);
-        if (className) element.className = className;
-        element.textContent = value;
-        return element;
-      };
-      const createButton = (label, className = "") => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = label;
-        if (className) button.className = className;
-        return button;
-      };
-      const childrenByParent = new Map();
-      folders.forEach(folder => {
-        const parentId = folder.parentId || null;
-        if (!childrenByParent.has(parentId)) childrenByParent.set(parentId, []);
-        childrenByParent.get(parentId).push(folder);
-      });
-      const cardsByFolder = new Map();
-      cards.forEach(card => {
-        const folderId = card.folderId || null;
-        if (!cardsByFolder.has(folderId)) cardsByFolder.set(folderId, []);
-        cardsByFolder.get(folderId).push(card);
-      });
-      const folderChildren = folderId => childrenByParent.get(folderId || null) || [];
-      const cardIdsInFolderTree = folderId => {
-        const result = [];
-        (cardsByFolder.get(folderId) || []).forEach(card => result.push(card.id));
-        folderChildren(folderId).forEach(child => result.push(...cardIdsInFolderTree(child.id)));
-        return result;
-      };
-      const hasCardsInFolderTree = folderId => cardIdsInFolderTree(folderId).length > 0;
-      const createCardArticle = card => {
-        const article = document.createElement("article");
-        article.className = "inspection-card";
-        const head = document.createElement("header");
-        head.className = "card-head";
-        head.append(text("h2", card.name || card.code || "巡檢紀錄"));
-        const photoFrame = document.createElement("div");
-        photoFrame.className = "photo-frame";
-        const image = document.createElement("img");
-        image.src = card.photoPath || "";
-        image.alt = card.name || card.code || "巡檢照片";
-        photoFrame.append(image);
-        const details = document.createElement("section");
-        details.className = "details";
-        details.append(text("div", "圖號：" + (card.code || "未填寫"), "detail"));
-        details.append(text("div", "改善事項：" + (card.defect || "未填寫"), "detail"));
-        const stampBoxes = document.createElement("div");
-        stampBoxes.className = "stamp-boxes";
-        stampBoxes.innerHTML = '<div class="stamp-box"><div class="stamp-label">巡視</div><div class="stamp-area"></div></div><div class="stamp-box"><div class="stamp-label">改修</div><div class="stamp-area"></div></div>';
-        details.append(stampBoxes);
-        article.append(head, photoFrame, details);
-        return article;
-      };
-      const updateSelectionUi = () => {
-        app.querySelectorAll("[data-card-select]").forEach(input => {
-          input.checked = selectedIds.has(input.dataset.cardSelect);
-        });
-        app.querySelectorAll("[data-folder-select]").forEach(input => {
-          const ids = cardIdsInFolderTree(input.dataset.folderSelect);
-          const selectedCount = ids.filter(id => selectedIds.has(id)).length;
-          input.checked = ids.length > 0 && selectedCount === ids.length;
-          input.indeterminate = selectedCount > 0 && selectedCount < ids.length;
-        });
-        const summary = app.querySelector("[data-selection-summary]");
-        if (summary) summary.textContent = "已選 " + selectedIds.size + " 張巡檢卡";
-        const selectToggle = app.querySelector("[data-select-toggle]");
-        if (selectToggle) {
-          const allSelected = cards.length > 0 && selectedIds.size === cards.length;
-          selectToggle.textContent = allSelected ? "取消全選" : "全選";
-        }
-      };
-      const waitForImages = () => Promise.all([...app.querySelectorAll("img")].map(image => {
-        if (image.complete) return Promise.resolve();
-        return new Promise(resolve => {
-          image.addEventListener("load", resolve, { once: true });
-          image.addEventListener("error", resolve, { once: true });
-        });
-      }));
-      const printCurrentCards = () => waitForImages().then(() => window.print());
-      const showSelectedCards = (autoPrint = false) => {
-        const selectedCards = cards.filter(card => selectedIds.has(card.id));
-        if (!selectedCards.length) {
-          window.alert("請先勾選資料夾或巡檢卡。");
-          return;
-        }
-        app.replaceChildren();
-        const actions = document.createElement("div");
-        actions.className = "screen-actions";
-        const back = createButton("返回巡檢卡列表");
-        back.addEventListener("click", showList);
-        const print = createButton("列印所選巡檢卡", "primary");
-        print.addEventListener("click", printCurrentCards);
-        actions.append(back, print);
-        app.append(actions, text("h1", "已選巡檢卡（" + selectedCards.length + " 張）", "print-view-title"));
-        selectedCards.forEach(card => app.append(createCardArticle(card)));
-        document.title = "已選巡檢卡 | 巡檢卡";
-        if (autoPrint) window.setTimeout(printCurrentCards, 80);
-      };
-      const bindListActions = () => {
-        app.querySelectorAll("[data-card-select]").forEach(input => {
-          input.addEventListener("change", event => {
-            const id = event.target.dataset.cardSelect;
-            if (event.target.checked) selectedIds.add(id); else selectedIds.delete(id);
-            updateSelectionUi();
-          });
-        });
-        app.querySelectorAll("[data-folder-select]").forEach(input => {
-          input.addEventListener("change", event => {
-            const ids = cardIdsInFolderTree(event.target.dataset.folderSelect);
-            ids.forEach(id => event.target.checked ? selectedIds.add(id) : selectedIds.delete(id));
-            updateSelectionUi();
-          });
-        });
-      };
-      const saveListScroll = cardId => {
-        try {
-          sessionStorage.setItem("inspection-card-scroll", JSON.stringify({
-            id: cardId || "",
-            top: window.scrollY || document.documentElement.scrollTop || 0,
-          }));
-        } catch (error) { /* Storage may be unavailable in a restricted browser context. */ }
-      };
-      const createCardLink = card => {
-        const link = document.createElement("a");
-        link.href = card.cardPath || ("?photo=" + encodeURIComponent(card.id));
-        link.addEventListener("click", () => saveListScroll(card.id));
-        return link;
-      };
-      const setFolderExpanded = (records, expanded) => {
-        records.hidden = !expanded;
-        const toggle = records.previousElementSibling?.querySelector(".folder-toggle");
-        if (toggle) {
-          toggle.setAttribute("aria-expanded", String(expanded));
-          toggle.textContent = expanded ? "收合" : "展開";
-        }
-      };
-      // 整列可點：點 head 空白處即展開/收合，點到勾選框/連結/按鈕則不觸發
-      const makeFolderHeadClickable = (head, records) => {
-        head.classList.add("is-clickable");
-        head.title = "點擊展開 / 收合";
-        head.tabIndex = 0;
-        head.addEventListener("click", event => {
-          if (event.target.closest("input, a, button")) return;
-          setFolderExpanded(records, records.hidden);
-        });
-        head.addEventListener("keydown", event => {
-          if (event.target !== head) return;
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          setFolderExpanded(records, records.hidden);
-        });
-      };
-      const buildFolderGroup = (folder, depth = 0) => {
-        if (!hasCardsInFolderTree(folder.id)) return null;
-        const section = document.createElement("section");
-        section.className = "folder-group depth-" + Math.min(depth, 2);
-        const head = document.createElement("div");
-        head.className = "folder-group-head";
-        const checkbox = document.createElement("input");
-        checkbox.type = "checkbox";
-        checkbox.dataset.folderSelect = folder.id;
-        const directCount = (cardsByFolder.get(folder.id) || []).length;
-        const totalCount = cardIdsInFolderTree(folder.id).length;
-        const toggle = createButton("展開", "folder-toggle");
-        toggle.setAttribute("aria-expanded", "false");
-        const records = document.createElement("div");
-        records.className = "folder-records";
-        setFolderExpanded(records, false);
-        toggle.addEventListener("click", () => setFolderExpanded(records, records.hidden));
-        makeFolderHeadClickable(head, records);
-        head.append(checkbox, text("strong", folder.name || "未命名資料夾"), text("span", totalCount + " 張卡" + (directCount ? "" : "（子層）"), "folder-group-count"), toggle);
-        section.append(head);
-        (cardsByFolder.get(folder.id) || []).forEach(card => {
-          const row = document.createElement("div");
-          row.className = "folder-record";
-          const cardCheckbox = document.createElement("input");
-          cardCheckbox.type = "checkbox";
-          cardCheckbox.dataset.cardSelect = card.id;
-          const link = createCardLink(card);
-          link.append(text("span", (card.name || card.code || "巡檢紀錄") + " | " + (card.code || "未填圖號"), "record-title"), text("span", "改善事項：" + (card.defect || "未填寫"), "record-defect"));
-          row.append(cardCheckbox, link);
-          records.append(row);
-        });
-        folderChildren(folder.id).forEach(child => {
-          const childSection = buildFolderGroup(child, depth + 1);
-          if (childSection) records.append(childSection);
-        });
-        section.append(records);
-        return section;
-      };
-      const selectedId = () => {
-        const queryId = new URLSearchParams(location.search).get("photo");
-        if (queryId) return queryId;
-        try { return decodeURIComponent(location.hash.slice(1)); } catch { return ""; }
-      };
-      const readReturnState = () => {
-        const queryId = new URLSearchParams(location.search).get("return") || "";
-        let stored = null;
-        try {
-          const raw = sessionStorage.getItem("inspection-card-scroll");
-          if (raw) stored = JSON.parse(raw);
-          sessionStorage.removeItem("inspection-card-scroll");
-        } catch (error) { /* Storage may be unavailable in a restricted browser context. */ }
-        const id = queryId || (stored && stored.id) || "";
-        const top = stored && Number.isFinite(Number(stored.top)) ? Math.max(0, Number(stored.top)) : null;
-        return id || top !== null ? { id, top } : null;
-      };
-      const restoreListPosition = returnState => {
-        if (!returnState) return;
-        window.requestAnimationFrame(() => {
-          const target = [...app.querySelectorAll("[data-card-select]")].find(input => input.dataset.cardSelect === returnState.id);
-          if (target) {
-            let records = target.closest(".folder-records");
-            while (records) {
-              setFolderExpanded(records, true);
-              const group = records.closest(".folder-group");
-              records = group?.parentElement?.closest(".folder-records") || null;
-            }
-          }
-          if (returnState.top !== null) window.scrollTo(0, returnState.top);
-          else if (target) target.closest(".folder-record")?.scrollIntoView({ block: "center" });
-        });
-      };
-      const showList = () => {
-        const returnState = readReturnState();
-        app.replaceChildren();
-        if (!cards.length) {
-          app.append(text("div", "這份備份沒有照片巡檢卡。", "empty"));
-          return;
-        }
-        const toolbar = document.createElement("section");
-        toolbar.className = "screen-toolbar";
-        toolbar.append(text("h1", "巡檢卡"));
-        const summary = text("span", "已選 0 張巡檢卡", "selection-summary");
-        summary.dataset.selectionSummary = "true";
-        const toolbarActions = document.createElement("div");
-        toolbarActions.className = "screen-toolbar-actions";
-        const selectToggle = createButton("全選");
-        selectToggle.dataset.selectToggle = "true";
-        selectToggle.addEventListener("click", () => {
-          if (cards.length > 0 && selectedIds.size === cards.length) selectedIds.clear();
-          else cards.forEach(card => selectedIds.add(card.id));
-          updateSelectionUi();
-        });
-        const generate = createButton("產生所選巡檢卡", "primary");
-        generate.addEventListener("click", () => showSelectedCards(false));
-        const print = createButton("列印所選巡檢卡", "primary");
-        print.addEventListener("click", () => showSelectedCards(true));
-        toolbarActions.append(selectToggle, generate, print);
-        toolbar.append(summary, toolbarActions);
-        app.append(toolbar);
-        folderChildren(null).forEach(folder => {
-          const group = buildFolderGroup(folder);
-          if (group) app.append(group);
-        });
-        const uncategorized = cardsByFolder.get(null) || [];
-        if (uncategorized.length) {
-          const group = document.createElement("section");
-          group.className = "folder-group";
-          const head = document.createElement("div");
-          head.className = "folder-group-head";
-          const toggle = createButton("展開", "folder-toggle");
-          toggle.setAttribute("aria-expanded", "false");
-          const records = document.createElement("div");
-          records.className = "folder-records";
-          setFolderExpanded(records, false);
-          toggle.addEventListener("click", () => setFolderExpanded(records, records.hidden));
-          makeFolderHeadClickable(head, records);
-          head.append(text("strong", "未歸類"), text("span", uncategorized.length + " 張卡", "folder-group-count"), toggle);
-          group.append(head);
-          uncategorized.forEach(card => {
-            const row = document.createElement("div");
-            row.className = "folder-record";
-            const checkbox = document.createElement("input");
-            checkbox.type = "checkbox";
-            checkbox.dataset.cardSelect = card.id;
-            const link = createCardLink(card);
-            link.append(text("span", (card.name || card.code || "巡檢紀錄") + " | " + (card.code || "未填圖號"), "record-title"), text("span", "改善事項：" + (card.defect || "未填寫"), "record-defect"));
-            row.append(checkbox, link);
-            records.append(row);
-          });
-          group.append(records);
-          app.append(group);
-        }
-        bindListActions();
-        updateSelectionUi();
-        document.title = "巡檢卡 | 巡檢卡";
-        restoreListPosition(returnState);
-      };
-      const showCard = card => {
-        app.replaceChildren();
-        const actions = document.createElement("div");
-        actions.className = "screen-actions";
-        const back = document.createElement("a");
-        back.className = "back";
-        back.href = "${INSPECTION_CARD_FILE}?return=" + encodeURIComponent(card.id || "");
-        back.textContent = "返回巡檢卡列表";
-        const print = createButton("列印巡檢卡", "primary");
-        print.addEventListener("click", printCurrentCards);
-        actions.append(back, print);
-        app.append(actions, createCardArticle(card));
-        document.title = (card.name || card.code || "巡檢卡") + " | 巡檢卡";
-      };
-      const render = () => {
-        const card = cards.find(item => item.id === selectedId());
-        if (card) showCard(card); else showList();
-      };
-      window.addEventListener("hashchange", render);
-      render();
-    })();
-  <\/script>
-      </body>
-</html>`;
       }
 
       async function archiveDataToBlob(data, type = "application/octet-stream") {
@@ -5201,8 +4690,12 @@ window.__appBooted = true;
         let exportedPhotoBytes = 0;
         const exportedPhotoLinks = new Map();
         const inspectionCards = [];
+        const reportRecords = [];
         const cardFiles = [];
-        for (const record of archiveRecords) {
+        for (let recIdx = 0; recIdx < archiveRecords.length; recIdx++) {
+          const record = archiveRecords[recIdx];
+          const recordFolderPath = folderPathFromList(record.folderId, folders);
+          const exportedRecPhotos = [];
           for (const photo of record.photos || []) {
             const sourcePhoto = { ...photo };
             const sourceBlob = await getPhotoBlob(photo.id, sourcePhoto);
@@ -5233,20 +4726,50 @@ window.__appBooted = true;
               card: inspectionCardLinkTarget(photo.id),
               original: originalTarget,
             });
+            exportedRecPhotos.push({
+              id: photo.id,
+              src: originalTarget,
+              cardPath,
+              fileName: photo.fileName || "",
+              capturedAt: photo.capturedAt || null,
+            });
             inspectionCards.push({
               id: photo.id,
+              recordId: record.id,
               name: record.name || "",
               code: record.code || "",
               defect: record.defect || "",
+              urgency: record.urgency || "C",
+              needCorrection: Boolean(record.needCorrection),
+              correctCode: record.correctCode || "",
+              capturedAt: photo.capturedAt || null,
+              lat: record.lat,
+              lng: record.lng,
               photoPath: originalTarget,
               cardPath,
               folderId: record.folderId || null,
-              folderPath: folderPathFromList(record.folderId, folders),
+              folderPath: recordFolderPath,
             });
             photoCount++;
             if (onProgress) onProgress(photoCount, Math.max(1, totalPhotos));
             if (photoCount % 10 === 0) await new Promise(r => setTimeout(r, 0));
           }
+          reportRecords.push({
+            id: record.id || ("rec_" + recIdx),
+            origIdx: recIdx,
+            seqNo: recIdx + 1,
+            name: record.name || "",
+            code: record.code || "",
+            defect: record.defect || "",
+            urgency: record.urgency || "C",
+            needCorrection: Boolean(record.needCorrection),
+            correctCode: record.correctCode || "",
+            folderId: record.folderId || null,
+            folderPath: recordFolderPath,
+            lat: record.lat,
+            lng: record.lng,
+            photos: exportedRecPhotos,
+          });
         }
 
         const recordsJson = JSON.stringify({
@@ -5271,7 +4794,7 @@ window.__appBooted = true;
           await addArchiveFile(manifestFiles, archiveFiles, "cadastre-bookmarks.json", JSON.stringify(cadastreBM, null, 2), "application/json");
           await addArchiveFile(manifestFiles, archiveFiles, "address-bookmarks.json", JSON.stringify(addressBM, null, 2), "application/json");
         } catch {}
-        await addArchiveFile(manifestFiles, archiveFiles, INSPECTION_CARD_FILE, createInspectionCardHtml(inspectionCards, folders), "text/html");
+        await addArchiveFile(manifestFiles, archiveFiles, INSPECTION_CARD_FILE, createInspectionCardHtml({ records: reportRecords, folders, archiveTitle, exportedAt }), "text/html");
         const seenCardPaths = new Set();
         for (const card of inspectionCards) {
           if (!card.cardPath || seenCardPaths.has(card.cardPath)) continue;
@@ -5296,7 +4819,7 @@ window.__appBooted = true;
           `照片版本：${photoProfile === "compressed" ? "高畫質版（已最佳化並避免跨裝置重複壓縮）" : "原圖（可完整還原）"}`,
           "請先解壓縮 ZIP，再開啟 records.xlsx。",
           `Excel 的「巡視紀錄」與「照片連結」工作表提供「巡檢卡連結」與「${photoProfile === "compressed" ? "照片連結" : "原始照片連結"}」。`,
-          `${INSPECTION_CARD_FILE} 是依資料夾分類的巡檢卡列表；cards 資料夾存放各照片的巡檢卡，使用同包 photos 資料夾內的圖片，不會額外複製照片檔案。`,
+          `${INSPECTION_CARD_FILE} 是離線互動式巡檢報告工作台（支援資料夾樹狀目錄與縮圖、緩急/不良篩選、A4 排版列印、彙整總表封面、燈箱縮放、補註與另存已排版 HTML）；cards 資料夾存放各照片的獨立巡檢卡，皆共用同包 photos 資料夾內的圖片，不會額外複製照片檔案。`,
           "manifest.json 會列出每個檔案的大小與 SHA-256，可在資料還原前重新檢查。",
           "records.json 可用於資料還原。還原前請先確認不會覆蓋現有資料。",
         ].join("\r\n");

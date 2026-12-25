@@ -1,4 +1,4 @@
-const CACHE_NAME = "equipment-map-photo-edition-r107";
+const CACHE_NAME = "equipment-map-photo-edition-r108";
 const DATA_CACHE_NAME = "equipment-map-data-v1";
 const TILE_CACHE_NAME = "equipment-map-tiles-v1";
 const TILE_CACHE_MAX = 5000;
@@ -17,6 +17,7 @@ const STATIC_ASSETS = [
   "./batch-meter.js",
   "./batch-meter.css",
   "./archive-worker.js",
+  "./src/modules/inspection-report.js",
   // points.json 不預快取：由 Worker 以 networkFirst 載入，避免舊檔卡住
   "../data/meta.json",
   "../data/cadastral-dropdowns-tw.json",
