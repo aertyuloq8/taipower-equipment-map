@@ -18,6 +18,72 @@
     requestAnimationFrame(() => { el.style.opacity = "1"; });
     setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, 1800);
   }
+
+  let activeLoadingToast = null;
+  function createLoadingToast(initialText, { onCancel } = {}) {
+    if (activeLoadingToast) {
+      activeLoadingToast.dismiss();
+    }
+    const el = document.createElement("div");
+    el.id = "v2CadastreLoadingToast";
+    el.className = "v2-cadastre-loading-toast";
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+
+    const spinner = document.createElement("span");
+    spinner.className = "v2-cadastre-spinner";
+    spinner.setAttribute("aria-hidden", "true");
+
+    const textEl = document.createElement("span");
+    textEl.className = "v2-cadastre-loading-text";
+    textEl.textContent = String(initialText || "正在查詢地籍…");
+
+    const elapsedEl = document.createElement("span");
+    elapsedEl.className = "v2-cadastre-loading-elapsed";
+    elapsedEl.textContent = "";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "v2-cadastre-loading-cancel";
+    cancelBtn.setAttribute("aria-label", "取消查詢");
+    cancelBtn.textContent = "✕ 取消";
+
+    el.append(spinner, textEl, elapsedEl, cancelBtn);
+    document.body.appendChild(el);
+
+    const startedAt = Date.now();
+    let dismissed = false;
+    const timer = window.setInterval(() => {
+      if (dismissed) return;
+      const secs = Math.floor((Date.now() - startedAt) / 1000);
+      if (secs >= 1) elapsedEl.textContent = `${secs}s`;
+    }, 1000);
+
+    const api = {
+      setText(nextText) {
+        if (!dismissed) textEl.textContent = String(nextText || "");
+      },
+      dismiss() {
+        if (dismissed) return;
+        dismissed = true;
+        window.clearInterval(timer);
+        el.remove();
+        if (activeLoadingToast === api) activeLoadingToast = null;
+      },
+      isDismissed() {
+        return dismissed;
+      },
+    };
+
+    cancelBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      api.dismiss();
+      if (typeof onCancel === "function") onCancel();
+    });
+
+    activeLoadingToast = api;
+    return api;
+  }
   const requestTimeoutMs = 45_000;
   const taiwanRequestTimeoutMs = 15_000;
   const CADASTRE_SOURCE_KEY = "tp_cadastre_source_v1";
@@ -1669,93 +1735,122 @@
   }
 
   async function lookupParcelFromExternal({ cityName = "臺南市", townName = "", sectionName = "", parcelNo = "" } = {}) {
-    await ensureDropdowns();
-    switchToSearchTab();
-    setFallbackVisible(false);
-
-    const normCity = String(cityName || "臺南市").replace(/^台/, "臺");
-    const isTainan = !normCity || fixedCityNames.has(normCity);
-    let city = null;
-    if (!isTainan) {
-      const targetCity = state.cities.find(c => c.name.replace(/^台/, "臺") === normCity);
-      if (targetCity) {
-        city = targetCity;
-        setCadastreSource("taiwan", { persist: false, silent: true });
-        if (controls.city) controls.city.value = targetCity.code;
-        populateTownsForCity(targetCity);
+    let cancelled = false;
+    const initLabel = [townName, sectionName, parcelNo].filter(Boolean).join(" ");
+    const loader = createLoadingToast(
+      initLabel ? `正在查詢「${initLabel} 地號」…` : "正在載入地籍資料…",
+      {
+        onCancel: () => {
+          cancelled = true;
+          state.requestSequence += 1;
+          setBusy(false);
+          setStatus("已取消地籍查詢。");
+        },
       }
-    }
-    if (!city) {
-      city = getTainanCity() || state.city;
-      if (city) {
-        state.city = city;
-        if (controls.city) controls.city.value = city.code;
-        populateTownsForCity(city, { preserveSelection: true });
-      }
-    }
+    );
 
-    if (!city) {
-      setPanelOpen(true);
-      setStatus("地籍下拉清單尚未載入，請稍後再試。", { error: true });
-      return { ok: false, reason: "city_not_found" };
-    }
+    try {
+      await ensureDropdowns();
+      if (cancelled) return { ok: false, reason: "cancelled" };
+      switchToSearchTab();
+      setFallbackVisible(false);
 
-    const cleanTown = normalizeSectionLookup(townName);
-    const targetNorm = normalizeSectionLookup(sectionName);
-    let town = cleanTown
-      ? (city.towns.find(t => normalizeSectionLookup(t.name) === cleanTown) || null)
-      : null;
-
-    if (!town && targetNorm) {
-      const hits = city.towns.filter(t => t.sections.some(s => normalizeSectionLookup(s.name) === targetNorm));
-      if (hits.length === 1) town = hits[0];
-    }
-
-    if (!town) {
-      if (controls.parcel) controls.parcel.value = parcelNo || "";
-      setPanelOpen(true);
-      setStatus("請選擇行政區與地段後查詢。", { error: false });
-      return { ok: false, reason: "town_not_found" };
-    }
-
-    prepareNextQuery();
-    applyTownSelection(town);
-
-    const targetCore = targetNorm.replace(/段$/, "");
-    let section = null;
-    if (targetNorm) {
-      const exactHits = town.sections.filter(s => normalizeSectionLookup(s.name) === targetNorm);
-      if (exactHits.length === 1) {
-        section = exactHits[0];
-      } else if (targetCore.length >= 2) {
-        const smallHits = town.sections.filter(s => normalizeSectionLookup(s.name).endsWith(targetCore + "小段"));
-        if (smallHits.length === 1) {
-          section = smallHits[0];
-        } else {
-          const subHits = town.sections.filter(s => normalizeSectionLookup(s.name).includes(targetCore));
-          if (subHits.length === 1) section = subHits[0];
+      const normCity = String(cityName || "臺南市").replace(/^台/, "臺");
+      const isTainan = !normCity || fixedCityNames.has(normCity);
+      let city = null;
+      if (!isTainan) {
+        const targetCity = state.cities.find(c => c.name.replace(/^台/, "臺") === normCity);
+        if (targetCity) {
+          city = targetCity;
+          setCadastreSource("taiwan", { persist: false, silent: true });
+          if (controls.city) controls.city.value = targetCity.code;
+          populateTownsForCity(targetCity);
         }
       }
-    }
+      if (!city) {
+        city = getTainanCity() || state.city;
+        if (city) {
+          state.city = city;
+          if (controls.city) controls.city.value = city.code;
+          populateTownsForCity(city, { preserveSelection: true });
+        }
+      }
 
-    if (controls.parcel) controls.parcel.value = parcelNo || "";
+      if (!city) {
+        setPanelOpen(true);
+        setStatus("地籍下拉清單尚未載入，請稍後再試。", { error: true });
+        return { ok: false, reason: "city_not_found" };
+      }
 
-    if (section && parcelNo) {
-      chooseSection(section);
-      showToast(`正在查詢「${town.name} ${section.name} ${parcelNo} 地號」…`);
-      await submit(new Event("submit", { cancelable: true }));
-      const failed = Boolean(controls.status?.classList.contains("is-error"));
-      if (failed) setPanelOpen(true);
-      return { ok: !failed, town: town.name, section: section.name, parcelNo };
-    }
+      const cleanTown = normalizeSectionLookup(townName);
+      const targetNorm = normalizeSectionLookup(sectionName);
+      let town = cleanTown
+        ? (city.towns.find(t => normalizeSectionLookup(t.name) === cleanTown) || null)
+        : null;
 
-    setPanelOpen(true);
-    if (controls.sectionSearch) {
-      controls.sectionSearch.value = targetCore || sectionName || "";
-      renderMatches();
+      if (!town && targetNorm) {
+        const hits = city.towns.filter(t => t.sections.some(s => normalizeSectionLookup(s.name) === targetNorm));
+        if (hits.length === 1) town = hits[0];
+      }
+
+      if (!town) {
+        if (controls.parcel) controls.parcel.value = parcelNo || "";
+        setPanelOpen(true);
+        setStatus("請選擇行政區與地段後查詢。", { error: false });
+        return { ok: false, reason: "town_not_found" };
+      }
+
+      prepareNextQuery();
+      applyTownSelection(town);
+
+      const targetCore = targetNorm.replace(/段$/, "");
+      let section = null;
+      if (targetNorm) {
+        const exactHits = town.sections.filter(s => normalizeSectionLookup(s.name) === targetNorm);
+        if (exactHits.length === 1) {
+          section = exactHits[0];
+        } else if (targetCore.length >= 2) {
+          const smallHits = town.sections.filter(s => normalizeSectionLookup(s.name).endsWith(targetCore + "小段"));
+          if (smallHits.length === 1) {
+            section = smallHits[0];
+          } else {
+            const subHits = town.sections.filter(s => normalizeSectionLookup(s.name).includes(targetCore));
+            if (subHits.length === 1) section = subHits[0];
+          }
+        }
+      }
+
+      if (controls.parcel) controls.parcel.value = parcelNo || "";
+
+      if (section && parcelNo) {
+        chooseSection(section);
+        const sourceLabel = state.source === "taiwan" ? "全臺地籍" : "臺南地籍";
+        loader.setText(`正在查詢「${town.name} ${section.name} ${parcelNo} 地號」（${sourceLabel}）…`);
+        const seqBefore = state.requestSequence;
+        await submit(new Event("submit", { cancelable: true }));
+        if (cancelled || state.requestSequence !== seqBefore + 1) {
+          return { ok: false, reason: "cancelled" };
+        }
+        loader.dismiss();
+        const failed = Boolean(controls.status?.classList.contains("is-error"));
+        if (failed) {
+          setPanelOpen(true);
+        } else {
+          showToast(`✓ 已套繪「${town.name} ${section.name} ${parcelNo} 地號」`);
+        }
+        return { ok: !failed, town: town.name, section: section.name, parcelNo };
+      }
+
+      setPanelOpen(true);
+      if (controls.sectionSearch) {
+        controls.sectionSearch.value = targetCore || sectionName || "";
+        renderMatches();
+      }
+      setStatus(`已帶入「${town.name}」與地號「${parcelNo || "--"}」，請點選對應地段後按查詢。`);
+      return { ok: false, reason: "section_ambiguous", town: town.name, sectionName, parcelNo };
+    } finally {
+      loader.dismiss();
     }
-    setStatus(`已帶入「${town.name}」與地號「${parcelNo || "--"}」，請點選對應地段後按查詢。`);
-    return { ok: false, reason: "section_ambiguous", town: town.name, sectionName, parcelNo };
   }
 
   function boot(attempt = 0) {
