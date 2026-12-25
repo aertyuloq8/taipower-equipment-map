@@ -3179,6 +3179,233 @@
     max-width: min(280px, calc(100vw - 82px));
   }
 }
+
+/* 右下角「圖面標記快控」按鈕指示點與往左展開卡 */
+.map-locate-button.batch-label-mode-fab.is-popover-open {
+  background: #0f766e;
+  border-color: #115e59;
+  color: #ffffff;
+}
+.map-locate-button.batch-label-mode-fab.has-partial-hidden::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f59e0b;
+  border: 1.5px solid #ffffff;
+  pointer-events: none;
+}
+.marker-overlay-popover {
+  position: fixed;
+  right: 70px;
+  bottom: 72px;
+  z-index: 1002;
+  width: min(296px, calc(100vw - 82px));
+  max-height: calc(100vh - 140px);
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.22);
+  overflow: hidden;
+  backdrop-filter: blur(8px);
+}
+.marker-overlay-popover[hidden] {
+  display: none !important;
+}
+.mh-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 8px 12px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+}
+.mh-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #0f766e;
+}
+.mh-close {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #475569;
+  font-size: 18px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.mh-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  overflow-y: auto;
+}
+.mh-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  background: #ffffff;
+}
+.mh-row.is-off {
+  background: #f8fafc;
+  border-style: dashed;
+}
+.mh-row.is-off .mh-row-title {
+  color: #64748b;
+}
+.mh-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.mh-row-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.mh-count {
+  font-weight: 700;
+  color: #64748b;
+  font-size: 11px;
+}
+.mh-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.mh-mini-btn,
+.mh-toggle-btn {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mh-fit-btn {
+  width: 28px;
+  padding: 0;
+  font-size: 12px;
+}
+.mh-toggle-btn.is-on {
+  background: #e6fffa;
+  border-color: #0f766e;
+  color: #0f766e;
+}
+.mh-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.mh-seg-btn {
+  min-height: 28px;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+.mh-seg-btn.is-active {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #ffffff;
+}
+.mh-seg-btn.is-active.is-off {
+  background: #475569;
+  border-color: #475569;
+  color: #ffffff;
+}
+.mh-foot {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+.mh-foot-btn {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid #0f766e;
+  background: #ffffff;
+  color: #0f766e;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mh-foot-btn.is-muted {
+  border-color: #cbd5e1;
+  color: #475569;
+}
+@media (max-width: 768px) {
+  .marker-overlay-popover {
+    right: 68px;
+    bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+    width: min(290px, calc(100vw - 78px));
+  }
+  .mh-mini-btn,
+  .mh-toggle-btn,
+  .mh-seg-btn {
+    min-height: 32px;
+    height: 32px;
+  }
+  .mh-fit-btn {
+    width: 32px;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .mh-mini-btn:hover,
+  .mh-toggle-btn:hover,
+  .mh-seg-btn:not(.is-active):hover,
+  .mh-foot-btn:hover,
+  .mh-close:hover {
+    background: #e2e8f0;
+  }
+  .mh-toggle-btn.is-on:hover {
+    background: #ccfbf1;
+  }
+}
 .v2-batch-clear-footer {
   margin-top: 4px;
   padding-top: 6px;

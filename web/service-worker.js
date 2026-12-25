@@ -1,4 +1,4 @@
-const CACHE_NAME = "equipment-map-photo-edition-r112";
+const CACHE_NAME = "equipment-map-photo-edition-r113";
 const DATA_CACHE_NAME = "equipment-map-data-v1";
 const TILE_CACHE_NAME = "equipment-map-tiles-v1";
 const TILE_CACHE_MAX = 5000;
@@ -16,6 +16,7 @@ const STATIC_ASSETS = [
   "./sync.js",
   "./batch-meter.js",
   "./batch-meter.css",
+  "./map-markers-hub.js",
   "./archive-worker.js",
   "./src/modules/inspection-report.js",
   // points.json 不預快取：由 Worker 以 networkFirst 載入，避免舊檔卡住
@@ -71,7 +72,7 @@ self.addEventListener("fetch", (event) => {
   const isDropdownData = /\/cadastral-dropdowns-tw\.json$/.test(url.pathname);
   const isCadastreAsset = /\/cadastre(-config)?\.(js|css)$/.test(url.pathname);
   const isSyncAsset = /\/sync\.js$/.test(url.pathname);
-  const isBatchAsset = /\/(batch-meter\.(js|css)|batch-photo-db\.js)$/.test(url.pathname);
+  const isBatchAsset = /\/(batch-meter\.(js|css)|batch-photo-db\.js|map-markers-hub\.js)$/.test(url.pathname);
   const isArchiveWorker = /\/archive-worker\.js$/.test(url.pathname);
   const isRemoteAsset = REMOTE_ASSETS.some(asset => asset === request.url);
   const isTileRequest = /^(https:\/\/wmts\.nlsc\.gov\.tw\/|https:\/\/[a-z]\.tile\.openstreetmap\.org\/)/.test(url.href);

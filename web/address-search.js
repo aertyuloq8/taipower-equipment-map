@@ -40,6 +40,7 @@
   let addressBookmarks = loadAddressBookmarks();
   let addressBookmarkLayers = new Map();
   let addressSelectedIds = new Set();
+  let addressLayerMasterVisible = true;
   window.addEventListener("bookmarksRestored", () => {
     // Try IndexedDB first, fallback to localStorage
     if (window.__bookmarkDB) {
@@ -290,6 +291,7 @@
     return `<div class="v2-cadastre-popup"><strong>${escapeHtml(plate.r)}</strong><div class="v2-cadastre-popup-actions"><a class="popup-navigation-link" href="${googleNavUrl(plate.la, plate.ln)}" target="_blank" rel="noopener">🗺️ 導航</a><button class="popup-clear-location-button" type="button" data-clear-address-marker>✕ 清除</button><button type="button" data-address-retain style="background:#ecfeff;color:#0f766e;border:1px solid #0f766e;border-radius:5px;min-height:28px;padding:4px 8px;font-weight:800;cursor:pointer;">⭐ 收藏</button></div></div>`;
   }
   function showPlate(map, plate){
+    addressLayerMasterVisible = true;
     currentAddressPlate = plate;
     const marker = ensureMarker(map);
     marker.setLatLng([plate.la, plate.ln]);
@@ -302,6 +304,7 @@
       marker.off("popupclose", onPopupClose);
     };
     marker.on("popupclose", onPopupClose);
+    window.__notifyMapMarkersChanged?.();
   }
   // 點擊時解析座標（GAS 代理只給地址字串，用 addrGeo 精確定位）
   async function handlePlateClick(plate){
@@ -322,6 +325,8 @@
     const map=getMap(); if(!map) return;
     map.closePopup();
     if(state.marker){ map.removeLayer(state.marker); state.marker=null; }
+    currentAddressPlate = null;
+    window.__notifyMapMarkersChanged?.();
   };
   function renderAddressBookmarks() {
     const list = document.getElementById("v2AddressBookmarks");
@@ -383,6 +388,14 @@
       if (map.hasLayer(layer)) map.removeLayer(layer);
     }
     addressBookmarkLayers.clear();
+    if (!addressLayerMasterVisible) {
+      if (state.marker && map.hasLayer(state.marker)) map.removeLayer(state.marker);
+      window.__notifyMapMarkersChanged?.();
+      return;
+    }
+    if (state.marker && currentAddressPlate && !map.hasLayer(state.marker)) {
+      state.marker.addTo(map);
+    }
     addressBookmarks.forEach(b => {
       if (b.visible === false) return;
       const latVal = Number.isFinite(b.la) ? b.la : b.lat;
@@ -407,6 +420,7 @@
         addressBookmarkLayers.set(b.id, layer);
       } catch {}
     });
+    window.__notifyMapMarkersChanged?.();
   }
   function addAddressBookmark(plate) {
     if (!plate || !Number.isFinite(plate.la) || !Number.isFinite(plate.ln)) { showToast("無可收藏的座標", "error"); return; }
@@ -414,6 +428,7 @@
     const exists = addressBookmarks.some(b => (b.addr === addrKey || b.address === addrKey) && Math.abs((b.la ?? b.lat) - plate.la) < 1e-6 && Math.abs((b.ln ?? b.lng) - plate.ln) < 1e-6);
     if (exists) { showToast(`已收藏過 ${addrKey}`, "dup"); return; }
     const id = `${plate.k || plate.addr}_${Date.now()}`;
+    addressLayerMasterVisible = true;
     addressBookmarks.push({ id, addr: addrKey, address: addrKey, la: plate.la, ln: plate.ln, lat: plate.la, lng: plate.ln, visible: true, createdAt: new Date().toISOString() });
     saveAddressBookmarks();
     renderAddressBookmarks();
@@ -445,6 +460,7 @@
         if (!bm) return;
         if (action === "toggle") {
           bm.visible = bm.visible === false ? true : false;
+          if (bm.visible) addressLayerMasterVisible = true;
           saveAddressBookmarks();
           renderAddressBookmarks();
         } else if (action === "remove") {
@@ -470,8 +486,12 @@
       if (!bm || !map) return;
       if (bm.visible === false) {
         bm.visible = true;
+        addressLayerMasterVisible = true;
         saveAddressBookmarks();
         renderAddressBookmarks();
+      } else if (!addressLayerMasterVisible) {
+        addressLayerMasterVisible = true;
+        updateAddressBookmarkLayers();
       }
       const layer = addressBookmarkLayers.get(id);
       const collapseForMap = () => {
@@ -519,6 +539,7 @@
     }, true);
     document.getElementById("v2AddressBookmarksToggle")?.addEventListener("click", () => {
       const allVisible = addressBookmarks.every(b => b.visible !== false);
+      if (!allVisible) addressLayerMasterVisible = true;
       addressBookmarks.forEach(b => b.visible = !allVisible);
       saveAddressBookmarks();
       renderAddressBookmarks();
@@ -620,6 +641,69 @@
     handlePlateClick(plate);
   });
   bindAddressBookmarkTabs();
+  function hasTempAddressDup(onlyVisibleBookmarks) {
+    if (!state.marker || !currentAddressPlate) return false;
+    const lat = Number(currentAddressPlate.la), lng = Number(currentAddressPlate.ln);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+    return addressBookmarks.some(b => {
+      if (onlyVisibleBookmarks && b.visible === false) return false;
+      const bla = Number.isFinite(b.la) ? b.la : b.lat;
+      const bln = Number.isFinite(b.ln) ? b.ln : b.lng;
+      return Math.abs(bla - lat) < 1e-6 && Math.abs(bln - lng) < 1e-6;
+    });
+  }
+  function getAddressCount() {
+    const extra = state.marker && currentAddressPlate && !hasTempAddressDup(false) ? 1 : 0;
+    return addressBookmarks.length + extra;
+  }
+  function getAddressVisibleCount() {
+    if (!addressLayerMasterVisible) return 0;
+    const visBm = addressBookmarks.filter(b => b.visible !== false).length;
+    const extra = state.marker && currentAddressPlate && !hasTempAddressDup(true) ? 1 : 0;
+    return visBm + extra;
+  }
+  function getAddressBounds(includeHidden = false) {
+    if (!window.L) return null;
+    const coords = [];
+    addressBookmarks.forEach(b => {
+      if (!includeHidden && b.visible === false) return;
+      const lat = Number.isFinite(b.la) ? b.la : b.lat;
+      const lng = Number.isFinite(b.ln) ? b.ln : b.lng;
+      if (Number.isFinite(lat) && Number.isFinite(lng)) coords.push([lat, lng]);
+    });
+    if (state.marker && currentAddressPlate && Number.isFinite(Number(currentAddressPlate.la)) && Number.isFinite(Number(currentAddressPlate.ln))) {
+      coords.push([Number(currentAddressPlate.la), Number(currentAddressPlate.ln)]);
+    }
+    return coords.length ? L.latLngBounds(coords) : null;
+  }
+  window.__markerLayerAdapters = window.__markerLayerAdapters || {};
+  window.__markerLayerAdapters.address = {
+    key: "address",
+    label: "門牌點位",
+    icon: "🏠",
+    hasData: () => getAddressCount() > 0,
+    count: () => getAddressCount(),
+    visibleCount: () => getAddressVisibleCount(),
+    isVisible: () => addressLayerMasterVisible && getAddressVisibleCount() > 0,
+    setVisible: (v) => {
+      addressLayerMasterVisible = Boolean(v);
+      if (addressLayerMasterVisible && !state.marker && addressBookmarks.length > 0 && addressBookmarks.every(b => b.visible === false)) {
+        addressBookmarks.forEach(b => b.visible = true);
+        saveAddressBookmarks();
+        renderAddressBookmarks();
+      } else {
+        updateAddressBookmarkLayers();
+      }
+    },
+    getBounds: (includeHidden = false) => getAddressBounds(includeHidden),
+    fitOnly: () => {
+      window.__markerLayerAdapters.address.setVisible(true);
+      const map = getMap();
+      const b = getAddressBounds(false);
+      if (map && b && b.isValid()) map.fitBounds(b, { padding: [50, 50], maxZoom: 19 });
+    },
+  };
+
   renderAddressBookmarks();
   (function bootAddressBookmarks(attempt=0){
     if (!getMap() && attempt<40) { setTimeout(()=>bootAddressBookmarks(attempt+1),100); return; }

@@ -80,6 +80,11 @@
       st?.classList.remove("is-active");
       st?.setAttribute("aria-expanded", "false");
     }
+
+    // 8. 右下角圖面標記快控卡
+    if (exceptName !== "markers") {
+      window.__closeMarkerOverlayPopover?.();
+    }
   };
 
   // 關閉所有浮動面板 (地圖點擊/拖曳專用)
@@ -102,6 +107,8 @@
     // 同步
     const syp = document.getElementById("v2SyncPanel"), syt = document.getElementById("v2SyncToggle");
     syp?.classList.remove("is-open"); syp?.setAttribute("aria-hidden", "true"); syt?.classList.remove("is-active"); syt?.setAttribute("aria-expanded", "false");
+    // 圖面標記快控
+    window.__closeMarkerOverlayPopover?.();
 
     // 手機版 (寬度 <= 768px) 點地圖同時收合巡檢面板
     if (window.matchMedia && window.matchMedia("(max-width: 768px)").matches) {

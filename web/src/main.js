@@ -2510,7 +2510,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.63-tn";
+          verLink.textContent = "系統版本：v2.8.64-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -3154,6 +3154,53 @@ window.__appBooted = true;
       let routeLayer   = L.layerGroup().addTo(map);
       let labelsLayer  = L.layerGroup().addTo(map);
       let recordsLayer = L.featureGroup().addTo(map);
+      let inspectionLayerMasterVisible = true;
+
+      function getInspectionRecordsBounds(includeHidden = false) {
+        const coords = [];
+        for (const record of state.records || []) {
+          if (!includeHidden && state.hiddenRecordFolders.has(record.folderId)) continue;
+          const lat = Number(record.lat), lng = Number(record.lng);
+          if (Number.isFinite(lat) && Number.isFinite(lng)) coords.push([lat, lng]);
+        }
+        return coords.length ? L.latLngBounds(coords) : null;
+      }
+
+      function setInspectionMasterVisible(visible, { forceShowIfAllHidden = false } = {}) {
+        inspectionLayerMasterVisible = Boolean(visible);
+        if (!inspectionLayerMasterVisible) {
+          if (map.hasLayer(recordsLayer)) map.removeLayer(recordsLayer);
+        } else {
+          if (forceShowIfAllHidden && state.records.length > 0 && state.records.every(r => state.hiddenRecordFolders.has(r.folderId))) {
+            state.hiddenRecordFolders.clear();
+            renderFolders();
+            updateRecordMarkers();
+          } else if (!map.hasLayer(recordsLayer)) {
+            recordsLayer.addTo(map);
+          }
+        }
+        window.__notifyMapMarkersChanged?.();
+      }
+
+      window.__markerLayerAdapters = window.__markerLayerAdapters || {};
+      window.__markerLayerAdapters.inspection = {
+        key: "inspection",
+        label: "巡檢標記",
+        icon: "🛠️",
+        hasData: () => Array.isArray(state.records) && state.records.length > 0,
+        count: () => (state.records || []).length,
+        visibleCount: () => inspectionLayerMasterVisible
+          ? (state.records || []).filter(r => !state.hiddenRecordFolders.has(r.folderId)).length
+          : 0,
+        isVisible: () => inspectionLayerMasterVisible && (state.records || []).some(r => !state.hiddenRecordFolders.has(r.folderId)),
+        setVisible: (v) => setInspectionMasterVisible(v, { forceShowIfAllHidden: Boolean(v) }),
+        getBounds: (includeHidden = false) => getInspectionRecordsBounds(includeHidden),
+        fitOnly: () => {
+          setInspectionMasterVisible(true, { forceShowIfAllHidden: true });
+          const bounds = getInspectionRecordsBounds(false);
+          if (bounds && bounds.isValid()) map.fitBounds(bounds, { padding: [50, 50], maxZoom: 18 });
+        },
+      };
 
       // ==========================================
       // ★ 混合圖示系統（Emoji + 1~3字短文字）
@@ -4321,6 +4368,7 @@ window.__appBooted = true;
       });
 
       document.getElementById("showAllStarsBtn").addEventListener("click", () => {
+        inspectionLayerMasterVisible = true;
         state.hiddenRecordFolders.clear(); renderFolders(); updateRecordMarkers();
       });
       document.getElementById("hideAllStarsBtn").addEventListener("click", () => {
@@ -4398,6 +4446,11 @@ window.__appBooted = true;
           }
 
           if (point) {
+            if (!inspectionLayerMasterVisible) {
+              inspectionLayerMasterVisible = true;
+              if (!map.hasLayer(recordsLayer)) recordsLayer.addTo(map);
+              window.__notifyMapMarkersChanged?.();
+            }
             map.flyTo([point.lat, point.lng], map.getMaxZoom(), { duration: 0.45 });
             L.popup({ autoPanPadding: [10, 10] }).setLatLng([point.lat, point.lng]).setContent(miniPopupHtml(point)).openOn(map);
             openEditPanel(point);
@@ -4444,8 +4497,12 @@ window.__appBooted = true;
             const ids = [id]; state.folders.filter(f => f.parentId === id).forEach(child => getAllDescIds(child.id).forEach(cid => ids.push(cid))); return ids;
           }
           const affectedIds = getAllDescIds(fId);
-          if (nowHidden) affectedIds.forEach(id => state.hiddenRecordFolders.delete(id));
-          else affectedIds.forEach(id => state.hiddenRecordFolders.add(id));
+          if (nowHidden) {
+            affectedIds.forEach(id => state.hiddenRecordFolders.delete(id));
+            inspectionLayerMasterVisible = true;
+          } else {
+            affectedIds.forEach(id => state.hiddenRecordFolders.add(id));
+          }
           renderFolders(); updateRecordMarkers();
         } else if (target.dataset.export) {
           const fId = target.dataset.export, folder = state.folders.find(f => f.id === fId);
@@ -7734,6 +7791,9 @@ window.__appBooted = true;
             openEditPanel(record);
           }).addTo(recordsLayer);
         }
+        if (inspectionLayerMasterVisible && !map.hasLayer(recordsLayer)) recordsLayer.addTo(map);
+        else if (!inspectionLayerMasterVisible && map.hasLayer(recordsLayer)) map.removeLayer(recordsLayer);
+        window.__notifyMapMarkersChanged?.();
       }
 
       // ==========================================
@@ -8916,6 +8976,7 @@ function renderDefectStats() {
       }
 
       locationElements.locateButton.addEventListener("click", () => {
+        window.__closeMarkerOverlayPopover?.();
         disableRouteLayerForTools();
         if (locationWatchId !== null) {
           stopLocationTracking(locationElements.locateButton);

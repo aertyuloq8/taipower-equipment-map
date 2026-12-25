@@ -149,6 +149,7 @@
   let cadastreBookmarks = loadCadastreBookmarks();
   let cadastreBookmarkLayers = new Map();
   let cadastreSelectedIds = new Set();
+  let cadastreLayerMasterVisible = true;
   let currentCadastreData = null;
   let currentCadastrePayload = null;
   window.addEventListener("bookmarksRestored", () => {
@@ -557,6 +558,7 @@
     currentCadastrePayload = null;
     controls.result?.replaceChildren();
     if (controls.result) controls.result.hidden = true;
+    window.__notifyMapMarkersChanged?.();
     setFallbackVisible(false);
     if (!keepStatus) setStatus("已清除地籍套繪結果。" );
   }
@@ -1017,11 +1019,13 @@
       rect.bindPopup(popupHtml);
       rect.addTo(group);
     });
+    cadastreLayerMasterVisible = true;
     group.addTo(map);
     state.overlayLayer = group;
     currentCadastreData = { city, town, section, number, payload, source: "taiwan" };
     currentCadastrePayload = payload;
     showImageResult(layers, city, town, section, number, payload);
+    window.__notifyMapMarkersChanged?.();
     if (bounds.isValid()) {
       map.fitBounds(bounds, { padding: [40, 40], maxZoom: 19 });
       const openTargetPopup = () => {
@@ -1159,6 +1163,7 @@
     if (!map.getPane(paneName)) map.createPane(paneName);
     map.getPane(paneName).style.zIndex = "450";
     map.getPane(paneName).style.pointerEvents = "auto";
+    cadastreLayerMasterVisible = true;
     state.overlayLayer = L.geoJSON({ type: "FeatureCollection", features }, {
       pane: paneName,
       style: {
@@ -1172,6 +1177,7 @@
     const bounds = state.overlayLayer.getBounds();
     if (bounds.isValid()) map.fitBounds(bounds, { padding: [32, 32], maxZoom: 20 });
     showGeoJsonResult(features[0], town, section, number, resolution);
+    window.__notifyMapMarkersChanged?.();
     const firstFeatureLayer = state.overlayLayer.getLayers()[0];
     window.setTimeout(() => firstFeatureLayer?.openPopup(), 350);
   }
@@ -1315,6 +1321,14 @@
       if (map.hasLayer(layer)) map.removeLayer(layer);
     }
     cadastreBookmarkLayers.clear();
+    if (!cadastreLayerMasterVisible) {
+      if (state.overlayLayer && map.hasLayer(state.overlayLayer)) map.removeLayer(state.overlayLayer);
+      window.__notifyMapMarkersChanged?.();
+      return;
+    }
+    if (state.overlayLayer && !map.hasLayer(state.overlayLayer)) {
+      state.overlayLayer.addTo(map);
+    }
     const paneName = "cadastrePaneV2";
     if (!map.getPane(paneName)) { map.createPane(paneName); map.getPane(paneName).style.zIndex = "450"; map.getPane(paneName).style.pointerEvents = "auto"; }
     cadastreBookmarks.forEach(b => {
@@ -1382,6 +1396,7 @@
         cadastreBookmarkLayers.set(b.id, layer);
       } catch {}
     });
+    window.__notifyMapMarkersChanged?.();
   }
   function addCadastreBookmark(city, town, section, number, payload) {
     try {
@@ -1433,6 +1448,7 @@
           createdAt: new Date().toISOString(),
         });
       }
+      cadastreLayerMasterVisible = true;
       saveCadastreBookmarks();
       renderCadastreBookmarks();
       showToast(`已收藏 ${section.name} ${formatParcel(number)}`);
@@ -1464,6 +1480,7 @@
         if (!bm) return;
         if (action === "toggle") {
           bm.visible = bm.visible === false ? true : false;
+          if (bm.visible) cadastreLayerMasterVisible = true;
           saveCadastreBookmarks();
           renderCadastreBookmarks();
         } else if (action === "remove") {
@@ -1485,9 +1502,15 @@
       if (!bm || !map) return;
       if (bm.visible === false) {
         bm.visible = true;
+        cadastreLayerMasterVisible = true;
         saveCadastreBookmarks();
         renderCadastreBookmarks();
         // Re-fetch layer after re-render
+        layer = cadastreBookmarkLayers.get(id);
+        if (!layer) return;
+      } else if (!cadastreLayerMasterVisible) {
+        cadastreLayerMasterVisible = true;
+        updateCadastreBookmarkLayers();
         layer = cadastreBookmarkLayers.get(id);
         if (!layer) return;
       }
@@ -1526,6 +1549,7 @@
     }, true);
     document.getElementById("v2CadastreBookmarksToggle")?.addEventListener("click", () => {
       const allVisible = cadastreBookmarks.every(b => b.visible !== false);
+      if (!allVisible) cadastreLayerMasterVisible = true;
       cadastreBookmarks.forEach(b => b.visible = !allVisible);
       saveCadastreBookmarks();
       renderCadastreBookmarks();
@@ -1872,6 +1896,69 @@
       map.on("dragstart zoomstart", () => { if (controls.panel?.classList.contains("is-open")) setPanelOpen(false); });
     }
   }
+
+  function getCadastreBounds(includeHidden = false) {
+    if (!window.L) return null;
+    const union = L.latLngBounds([]);
+    if (state.overlayLayer && typeof state.overlayLayer.getBounds === "function") {
+      try { const b = state.overlayLayer.getBounds(); if (b && b.isValid()) union.extend(b); } catch {}
+    }
+    if (!includeHidden) {
+      for (const layer of cadastreBookmarkLayers.values()) {
+        try {
+          if (typeof layer.getBounds === "function") {
+            const b = layer.getBounds();
+            if (b && b.isValid()) union.extend(b);
+          }
+        } catch {}
+      }
+    } else {
+      cadastreBookmarks.forEach(bm => {
+        if (Array.isArray(bm.imageLayers)) {
+          bm.imageLayers.forEach(lyr => {
+            if (Array.isArray(lyr?.extent) && lyr.extent.length === 4) {
+              const [w, s, e, n] = lyr.extent.map(Number);
+              if ([w, s, e, n].every(Number.isFinite)) union.extend([[s, w], [n, e]]);
+            }
+          });
+        }
+        if (bm.geojson) {
+          try {
+            const b = L.geoJSON(bm.geojson).getBounds();
+            if (b && b.isValid()) union.extend(b);
+          } catch {}
+        }
+      });
+    }
+    return union.isValid() ? union : null;
+  }
+  window.__markerLayerAdapters = window.__markerLayerAdapters || {};
+  window.__markerLayerAdapters.cadastre = {
+    key: "cadastre",
+    label: "地籍套繪",
+    icon: "🗺️",
+    hasData: () => cadastreBookmarks.length > 0 || Boolean(state.overlayLayer),
+    count: () => cadastreBookmarks.length + (state.overlayLayer ? 1 : 0),
+    visibleCount: () => !cadastreLayerMasterVisible ? 0 : (cadastreBookmarks.filter(b => b.visible !== false).length + (state.overlayLayer ? 1 : 0)),
+    isVisible: () => cadastreLayerMasterVisible && (cadastreBookmarks.some(b => b.visible !== false) || Boolean(state.overlayLayer)),
+    setVisible: (v) => {
+      cadastreLayerMasterVisible = Boolean(v);
+      if (cadastreLayerMasterVisible && !state.overlayLayer && cadastreBookmarks.length > 0 && cadastreBookmarks.every(b => b.visible === false)) {
+        cadastreBookmarks.forEach(b => b.visible = true);
+        saveCadastreBookmarks();
+        renderCadastreBookmarks();
+      } else {
+        updateCadastreBookmarkLayers();
+      }
+    },
+    getBounds: (includeHidden = false) => getCadastreBounds(includeHidden),
+    fitOnly: () => {
+      window.__markerLayerAdapters.cadastre.setVisible(true);
+      const map = getMap();
+      const b = getCadastreBounds(false);
+      if (map && b && b.isValid()) map.fitBounds(b, { padding: [50, 50], maxZoom: 19 });
+    },
+  };
 
   boot();
 })();

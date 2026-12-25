@@ -3280,6 +3280,10 @@
   }
 
   function updateBatchLabelFabVisibility() {
+    if (window.__mapMarkersHub?.syncUi) {
+      window.__mapMarkersHub.syncUi();
+      return;
+    }
     const shouldShow = Boolean(state.records && state.records.length);
     [document.getElementById("batchLabelModeFab"), controls.fitBoundsBtn || document.getElementById("batchFitBoundsBtn")].forEach(fab => {
       if (fab && fab.hidden === shouldShow) fab.hidden = !shouldShow;
@@ -3296,15 +3300,17 @@
       controls.toggleLabelsBtn.classList.toggle("is-active", mode !== "hidden");
       controls.toggleLabelsBtn.classList.toggle("is-hidden-state", mode === "hidden");
     }
-    const fab = document.getElementById("batchLabelModeFab");
-    if (fab) {
-      const iconEl = fab.querySelector(".batch-label-mode-fab-icon");
-      const textEl = fab.querySelector(".batch-label-mode-fab-text");
-      if (iconEl) iconEl.textContent = meta.icon;
-      if (textEl) textEl.textContent = meta.short;
-      fab.title = getBatchLabelModeTitle();
-      fab.dataset.labelMode = mode;
-      BATCH_LABEL_MODES.forEach(m => fab.classList.toggle(`is-mode-${m}`, m === mode));
+    if (!window.__mapMarkersHub?.syncUi) {
+      const fab = document.getElementById("batchLabelModeFab");
+      if (fab) {
+        const iconEl = fab.querySelector(".batch-label-mode-fab-icon");
+        const textEl = fab.querySelector(".batch-label-mode-fab-text");
+        if (iconEl) iconEl.textContent = meta.icon;
+        if (textEl) textEl.textContent = meta.short;
+        fab.title = getBatchLabelModeTitle();
+        fab.dataset.labelMode = mode;
+        BATCH_LABEL_MODES.forEach(m => fab.classList.toggle(`is-mode-${m}`, m === mode));
+      }
     }
     updateBatchLabelFabVisibility();
   }
@@ -9864,9 +9870,7 @@
       }
     });
 
-    controls.fitBoundsBtn?.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+    function fitBatchAllMarkers() {
       const map = getMap();
       if (map && state.records.length > 0) {
         let switchedToShowAll = false;
@@ -9905,6 +9909,35 @@
           showToast("🔍 全體視野：已自動切換為「全部顯示」（已跑＋待跑一併檢視）");
         }
       }
+    }
+
+    window.__markerLayerAdapters = window.__markerLayerAdapters || {};
+    window.__markerLayerAdapters.batch = {
+      key: "batch",
+      label: "批次清單",
+      icon: "📋",
+      hasData: () => Boolean(state.records && state.records.length > 0),
+      count: () => (state.records || []).length,
+      visibleCount: () => state.labelMode === "hidden" ? 0 : (state.records || []).length,
+      isVisible: () => Boolean(state.records && state.records.length > 0) && state.labelMode !== "hidden",
+      getMode: () => state.labelMode,
+      setMode: (mode) => setBatchLabelMode(mode),
+      cycleMode: () => cycleBatchLabelMode(),
+      setVisible: (v) => setBatchLabelMode(v ? (_lastVisibleBatchLabelMode || "auto") : "hidden"),
+      isReadOnlyShare: () => Boolean(state.isReadOnlyShare),
+      getBounds: () => getBatchRecordsBounds(),
+      hideBackgroundLabels: () => hideBackgroundPoleLabels(),
+      fitOnly: () => fitBatchAllMarkers(),
+    };
+
+    controls.fitBoundsBtn?.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (window.__mapMarkersHub?.onFitAllClick) {
+        window.__mapMarkersHub.onFitAllClick();
+        return;
+      }
+      fitBatchAllMarkers();
     });
 
     controls.exportBtn?.addEventListener("click", exportToExcel);
@@ -9929,6 +9962,10 @@
     document.getElementById("batchLabelModeFab")?.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (window.__mapMarkersHub?.onMarkerFabClick) {
+        window.__mapMarkersHub.onMarkerFabClick();
+        return;
+      }
       cycleBatchLabelMode();
     });
     updateBatchLabelModeUI();
