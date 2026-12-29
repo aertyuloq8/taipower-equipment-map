@@ -331,6 +331,18 @@
     syncToggle?.setAttribute("aria-expanded", "false");
   }
 
+  const isMobileCadastreViewport = () => window.matchMedia("(max-width: 768px), (max-height: 520px) and (orientation: landscape)").matches;
+
+  function ensureDesktopOnlyBatchTabFallback() {
+    if (!isMobileCadastreViewport()) return;
+    const batchBtn = document.querySelector('.v2-tab-btn[data-panel="cadastre"][data-tab="batch"]');
+    if (batchBtn?.classList.contains("is-active")) {
+      switchToSearchTab();
+    }
+  }
+
+  window.addEventListener("resize", ensureDesktopOnlyBatchTabFallback);
+
   function setPanelOpen(open) {
     if (!controls.panel || !controls.toggle) return;
     if (open && !controls.panel.classList.contains("is-open")) {
@@ -343,6 +355,7 @@
     controls.toggle.setAttribute("aria-expanded", String(open));
     if (open) {
       closeOtherFloatingPanels();
+      ensureDesktopOnlyBatchTabFallback();
       ensureDropdowns();
       window.setTimeout(() => controls.town?.focus(), 0);
     }
@@ -2559,6 +2572,7 @@
       }
     });
     document.addEventListener("paste", (e) => {
+      if (isMobileCadastreViewport()) return;
       if (!controls.panel?.classList.contains("is-open")) return;
       const batchPane = document.querySelector(".v2-tab-pane[data-panel='cadastre'][data-pane='batch']");
       if (!batchPane || batchPane.hidden) return;

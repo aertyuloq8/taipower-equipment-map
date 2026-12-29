@@ -1441,3 +1441,11 @@
 .v2-cadastre-batch-summary[hidden] {
   display: none !important;
 }
+
+/* 📷 識圖功能僅開放電腦版，手機版（直向／橫向）隱藏 */
+@media (max-width: 768px), (max-height: 520px) and (orientation: landscape) {
+  .v2-tab-btn[data-panel="cadastre"][data-tab="batch"],
+  .v2-tab-pane[data-panel="cadastre"][data-pane="batch"] {
+    display: none !important;
+  }
+}
