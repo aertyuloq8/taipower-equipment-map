@@ -143,6 +143,7 @@
     batchParcels: document.getElementById("v2CadastreBatchParcels"),
     batchParsedCount: document.getElementById("v2CadastreBatchParsedCount"),
     batchCleanBtn: document.getElementById("v2CadastreBatchCleanBtn"),
+    batchClearBtn: document.getElementById("v2CadastreBatchClearBtn"),
     batchEngine: document.getElementById("v2CadastreBatchEngine"),
     batchRunBtn: document.getElementById("v2CadastreBatchRunBtn"),
     batchStopBtn: document.getElementById("v2CadastreBatchStopBtn"),
@@ -1102,7 +1103,7 @@
       ? `<span style="font-size:10px;color:#64748b;background:#f1f5f9;border:1px solid #e2e8f0;padding:1px 5px;border-radius:4px;white-space:nowrap;">${escapeHtml(officeStr.endsWith("所") ? officeStr : `${officeStr}所`)}</span>`
       : "";
     const actionsHtml = isBookmark
-      ? `${navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener" style="flex:1;text-align:center;">🗺️ 導航</a>` : ""}<button type="button" data-cadastre-bookmark-hide="${escapeHtml(bookmarkId)}" style="flex:1;background:#f8fafc;color:#64748b;border:1px solid #cbd5e1;border-radius:5px;min-height:28px;padding:3px 6px;font-weight:800;font-size:12px;cursor:pointer;">🙈 隱藏</button>`
+      ? `${navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener" style="flex:1;text-align:center;">🗺️ 導航</a>` : ""}<button type="button" data-cadastre-bookmark-hide="${escapeHtml(bookmarkId)}" style="flex:1;background:#f8fafc;color:#64748b;border:1px solid #cbd5e1;border-radius:5px;min-height:28px;padding:3px 6px;font-weight:800;font-size:12px;cursor:pointer;">🙈 隱藏</button><button type="button" data-cadastre-bookmark-remove="${escapeHtml(bookmarkId)}" style="flex:1;background:#fef2f2;color:#b91c1c;border:1px solid #fca5a5;border-radius:5px;min-height:28px;padding:3px 6px;font-weight:800;font-size:12px;cursor:pointer;">🗑️ 移除</button>`
       : `${navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener" style="flex:1;text-align:center;">🗺️ 導航</a>` : ""}<button type="button" data-cadastre-retain-popup style="flex:1;background:#ecfeff;color:#0f766e;border:1px solid #0f766e;border-radius:5px;min-height:28px;padding:3px 6px;font-weight:800;font-size:12px;cursor:pointer;">⭐ 收藏</button><button class="popup-clear-location-button" type="button" data-clear-cadastre-overlay style="flex:1;min-height:28px;padding:3px 6px;font-size:12px;">✕ 清除</button>`;
 
     const valNum = declaredVal !== "" && declaredVal !== null && declaredVal !== undefined ? Number(String(declaredVal).replace(/,/g, "")) : NaN;
@@ -1647,12 +1648,12 @@
         const feature = b.geojson.features?.[0];
         const center = feature ? featureMapCenter(feature) : null;
         const navUrl = center ? googleNavigationUrl(center) : "";
-        const navBtn = navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener" style="margin-right:6px;">🗺️ 導航</a>` : "";
+        const navBtn = navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener">🗺️ 導航</a>` : "";
         const detailHtml = feature ? `<details class="v2-cadastre-popup-details"><summary>詳細屬性</summary><dl class="v2-cadastre-detail-list">${detailRowsHtml(feature)}</dl></details>` : "";
         const layer = L.geoJSON(b.geojson, {
           pane: paneName,
           style: { color: "#b45309", fillColor: "#fbbf24", fillOpacity: 0.28, weight: 2 },
-          onEachFeature: (feat, lyr) => lyr.bindPopup(`<div class="v2-cadastre-popup"><strong>${escapeHtml(b.sectionName)} ${escapeHtml(formatParcel(b.number))}</strong><br>${escapeHtml(b.town)} · ${escapeHtml(b.section)}${feature ? `<br><span>面積：${escapeHtml(formatCadastreValue({ key: "AREA" }, featureProperty(feature, ["area", "AREA"])) )}</span>` : ""}${detailHtml}<div class="v2-cadastre-popup-actions" style="margin-top:8px;">${navBtn}<button type="button" data-cadastre-bookmark-hide="${escapeHtml(b.id)}" style="background:#f8fafc;color:#64748b;border:1px solid #cbd5e1;border-radius:5px;min-height:28px;padding:4px 8px;font-weight:800;cursor:pointer;">🙈 隱藏</button></div></div>`)
+          onEachFeature: (feat, lyr) => lyr.bindPopup(`<div class="v2-cadastre-popup"><strong>${escapeHtml(b.sectionName)} ${escapeHtml(formatParcel(b.number))}</strong><br>${escapeHtml(b.town)} · ${escapeHtml(b.section)}${feature ? `<br><span>面積：${escapeHtml(formatCadastreValue({ key: "AREA" }, featureProperty(feature, ["area", "AREA"])) )}</span>` : ""}${detailHtml}<div class="v2-cadastre-popup-actions" style="margin-top:8px;">${navBtn}<button type="button" data-cadastre-bookmark-hide="${escapeHtml(b.id)}" style="background:#f8fafc;color:#64748b;border:1px solid #cbd5e1;border-radius:5px;min-height:28px;padding:4px 8px;font-weight:800;cursor:pointer;">🙈 隱藏</button><button type="button" data-cadastre-bookmark-remove="${escapeHtml(b.id)}" style="background:#fef2f2;color:#b91c1c;border:1px solid #fca5a5;border-radius:5px;min-height:28px;padding:4px 8px;font-weight:800;cursor:pointer;">🗑️ 移除</button></div></div>`)
         }).addTo(map);
         cadastreBookmarkLayers.set(b.id, layer);
       } catch {}
@@ -1831,14 +1832,38 @@
     });
     document.addEventListener("click", (e) => {
       const hideBtn = e.target.closest("[data-cadastre-bookmark-hide]");
-      if (!hideBtn) return;
-      const id = hideBtn.getAttribute("data-cadastre-bookmark-hide");
+      if (hideBtn) {
+        const id = hideBtn.getAttribute("data-cadastre-bookmark-hide");
+        const bm = cadastreBookmarks.find(b => b.id === id);
+        if (!bm) return;
+        bm.visible = false;
+        saveCadastreBookmarks();
+        renderCadastreBookmarks();
+        getMap()?.closePopup();
+        return;
+      }
+      const removeBtn = e.target.closest("[data-cadastre-bookmark-remove]");
+      if (!removeBtn) return;
+      const id = removeBtn.getAttribute("data-cadastre-bookmark-remove");
       const bm = cadastreBookmarks.find(b => b.id === id);
       if (!bm) return;
-      bm.visible = false;
-      saveCadastreBookmarks();
-      renderCadastreBookmarks();
-      getMap()?.closePopup();
+      const label = `${bm.town ? bm.town + " " : ""}${bm.sectionName || ""} ${formatParcel(bm.number)}`.trim();
+      const doRemove = () => {
+        getMap()?.closePopup();
+        cadastreBookmarks = cadastreBookmarks.filter(b => b.id !== id);
+        cadastreSelectedIds.delete(id);
+        saveCadastreBookmarks();
+        renderCadastreBookmarks();
+        showToast(`已移除收藏：${label}`);
+      };
+      if (window.GlobalModal?.confirm) {
+        window.GlobalModal.confirm(
+          `確定要移除此筆地籍收藏（<strong>${escapeHtml(label)}</strong>）嗎？`,
+          () => doRemove()
+        );
+      } else if (window.confirm(`確定要移除此筆地籍收藏（${label}）嗎？`)) {
+        doRemove();
+      }
     });
     document.getElementById("v2CadastreSelectAll")?.addEventListener("change", (e) => {
       if (e.target.checked) cadastreBookmarks.forEach(b => cadastreSelectedIds.add(b.id));
@@ -2574,6 +2599,25 @@
       if (controls.batchParcels) controls.batchParcels.value = list.join(", ");
       updateBatchParsedCount();
       showToast(list.length ? `已展開並去重整理為 ${list.length} 筆地號` : "無可整理的有效編號", list.length ? "ok" : "dup");
+    });
+    controls.batchClearBtn?.addEventListener("click", () => {
+      if (_batchRunning) {
+        showToast("批次查詢進行中，請先按中止", "dup");
+        return;
+      }
+      if (controls.batchParcels) controls.batchParcels.value = "";
+      updateBatchParsedCount();
+      if (_ocrPreviewObjectUrl) {
+        try { URL.revokeObjectURL(_ocrPreviewObjectUrl); } catch {}
+        _ocrPreviewObjectUrl = null;
+      }
+      if (controls.ocrPreviewImg) controls.ocrPreviewImg.src = "";
+      if (controls.ocrPreviewWrap) controls.ocrPreviewWrap.hidden = true;
+      setOcrStatus("");
+      setBatchSummary("");
+      setBatchProgress(0, "", false);
+      if (controls.ocrFile) controls.ocrFile.value = "";
+      showToast("已清空識圖內容與地號清單", "dup");
     });
     controls.batchRunBtn?.addEventListener("click", () => runCadastreBatchLookup());
     controls.batchStopBtn?.addEventListener("click", () => {

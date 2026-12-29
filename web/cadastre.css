@@ -1397,9 +1397,14 @@
   font-size: 11px;
   font-weight: 700;
   min-height: 24px;
-  padding: 2px 7px;
+  padding: 2px 6px;
   cursor: pointer;
   white-space: nowrap;
+}
+.v2-cadastre-mini-btn.is-danger {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #b91c1c;
 }
 .v2-cadastre-batch-textarea {
   width: 100%;
