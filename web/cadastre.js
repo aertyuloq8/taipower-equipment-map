@@ -125,6 +125,11 @@
     fallbackWrap: document.getElementById("v2CadastreFallbackWrap"),
     fallbackBtn: document.getElementById("v2CadastreFallbackBtn"),
     result: document.getElementById("v2CadastreResult"),
+    bboxBar: document.getElementById("v2CadastreBboxBar"),
+    bboxBadge: document.getElementById("v2CadastreBboxBadge"),
+    bboxLoadBtn: document.getElementById("v2CadastreLoadViewportBtn"),
+    bboxClearBtn: document.getElementById("v2CadastreClearAreaBtn"),
+    bboxHint: document.getElementById("v2CadastreBboxHint"),
   };
   const CADASTRE_BOOKMARKS_KEY = "tp_cadastre_bookmarks_v1";
   function loadCadastreBookmarks() {
@@ -144,6 +149,10 @@
     cities: [],
     dropdownPromise: null,
     overlayLayer: null,
+    areaLayer: null,
+    areaLabelLayer: null,
+    areaFeatures: [],
+    areaBusy: false,
     requestSequence: 0,
   };
   let cadastreBookmarks = loadCadastreBookmarks();
@@ -579,11 +588,227 @@
   function clearQuery({ focusParcel = true } = {}) {
     state.requestSequence += 1;
     clearOverlay();
+    clearAreaOverlay({ silent: true });
     if (controls.parcel) {
       controls.parcel.value = "";
       if (focusParcel) controls.parcel.focus();
     }
     setBusy(false);
+  }
+
+  const TAINAN_BBOX_BOUNDS = { minLng: 119.95, maxLng: 120.75, minLat: 22.8, maxLat: 23.5 };
+  const AREA_LABEL_MIN_ZOOM = 16;
+  const AREA_LABEL_DENSE_COUNT = 350;
+  const AREA_LABEL_DENSE_ZOOM = 17;
+
+  function bboxApiUrl() {
+    return String(window.CADASTRE_TAINAN_BBOX_API_URL || "https://taipower-taiwan-map.vercel.app/api/tainan-bbox").trim();
+  }
+
+  function syncAreaLayerVisibility() {
+    const map = getMap();
+    if (!map) return;
+    if (!cadastreLayerMasterVisible) {
+      if (state.areaLayer && map.hasLayer(state.areaLayer)) map.removeLayer(state.areaLayer);
+      if (state.areaLabelLayer && map.hasLayer(state.areaLabelLayer)) map.removeLayer(state.areaLabelLayer);
+      return;
+    }
+    if (state.areaLayer && !map.hasLayer(state.areaLayer)) state.areaLayer.addTo(map);
+    if (state.areaLabelLayer) {
+      const zoom = map.getZoom();
+      const minZoom = state.areaFeatures.length > AREA_LABEL_DENSE_COUNT ? AREA_LABEL_DENSE_ZOOM : AREA_LABEL_MIN_ZOOM;
+      if (zoom >= minZoom) {
+        if (!map.hasLayer(state.areaLabelLayer)) state.areaLabelLayer.addTo(map);
+      } else if (map.hasLayer(state.areaLabelLayer)) {
+        map.removeLayer(state.areaLabelLayer);
+      }
+    }
+  }
+
+  function clearAreaOverlay({ silent = false } = {}) {
+    const map = getMap();
+    if (map && state.areaLayer) {
+      try { map.removeLayer(state.areaLayer); } catch {}
+    }
+    if (map && state.areaLabelLayer) {
+      try { map.removeLayer(state.areaLabelLayer); } catch {}
+    }
+    state.areaLayer = null;
+    state.areaLabelLayer = null;
+    state.areaFeatures = [];
+    if (controls.bboxBadge) {
+      controls.bboxBadge.hidden = true;
+      controls.bboxBadge.textContent = "0 筆";
+    }
+    if (controls.bboxClearBtn) controls.bboxClearBtn.hidden = true;
+    window.__notifyMapMarkersChanged?.();
+    if (!silent) showToast("已清除區域整片地籍圖層（已收藏地籍不受影響）");
+  }
+
+  function areaParcelPopupHtml(feature, featureIdx) {
+    const featureTown = featureProperty(feature, ["town", "TNAME"]) || "--";
+    const sectionName = featureProperty(feature, ["sectionName", "SECNAME", "KCNT"]) || "--";
+    const sectionCode = featureProperty(feature, ["section", "SECT", "AA48"]) || "--";
+    const pNo8 = featureProperty(feature, ["parcelNo8", "LANDNO8", "AA49"]);
+    const parcel = featureProperty(feature, ["parcelNumber", "LAND_NO"]) || (pNo8 ? formatParcel(pNo8) : "--");
+    const area = featureProperty(feature, ["area", "AREA"]);
+    const navUrl = googleNavigationUrl(featureMapCenter(feature));
+    const actions = `<div class="v2-cadastre-popup-actions">${navUrl ? `<a class="popup-navigation-link" href="${navUrl}" target="_blank" rel="noopener">🗺️ 導航</a>` : ""}<button type="button" data-cadastre-area-retain="${featureIdx}" style="background:#fdf4ff;color:#86198f;border:1px solid #c026d3;border-radius:5px;min-height:28px;padding:4px 8px;font-weight:800;cursor:pointer;">⭐ 收藏此地號</button></div>`;
+    return `<div class="v2-cadastre-popup"><strong>${escapeHtml(sectionName)} ${escapeHtml(parcel)} 地號</strong><br><span>${escapeHtml(featureTown)} · ${escapeHtml(sectionCode)}</span>${area ? `<br><span>面積：${escapeHtml(formatCadastreValue({ key: "AREA" }, area))} ㎡</span>` : ""}<details class="v2-cadastre-popup-details"><summary>詳細屬性</summary><dl class="v2-cadastre-detail-list">${detailRowsHtml(feature)}</dl></details>${actions}</div>`;
+  }
+
+  function renderAreaOverlay(collection) {
+    const map = getMap();
+    if (!map || !window.L) return 0;
+    const features = (Array.isArray(collection?.features) ? collection.features : [])
+      .filter(f => f?.geometry?.coordinates?.length);
+    clearAreaOverlay({ silent: true });
+    if (!features.length) return 0;
+
+    const paneName = "cadastrePaneV2";
+    if (!map.getPane(paneName)) map.createPane(paneName);
+    map.getPane(paneName).style.zIndex = "450";
+    map.getPane(paneName).style.pointerEvents = "auto";
+
+    state.areaFeatures = features;
+    cadastreLayerMasterVisible = true;
+
+    const defaultStyle = { color: "#c026d3", weight: 1.5, fillColor: "#e879f9", fillOpacity: 0.08 };
+    const hoverStyle = { color: "#86198f", weight: 2.5, fillColor: "#d946ef", fillOpacity: 0.24 };
+
+    const areaGroup = L.featureGroup();
+    const labelGroup = L.layerGroup();
+
+    features.forEach((feature, idx) => {
+      const layer = L.geoJSON(feature, {
+        pane: paneName,
+        style: () => defaultStyle,
+        onEachFeature: (feat, lyr) => {
+          lyr.bindPopup(() => areaParcelPopupHtml(feat, idx));
+          lyr.on("mouseover", () => { try { lyr.setStyle(hoverStyle); } catch {} });
+          lyr.on("mouseout", () => { try { lyr.setStyle(defaultStyle); } catch {} });
+        },
+      });
+      layer.addTo(areaGroup);
+
+      const pNo8 = featureProperty(feature, ["parcelNo8", "LANDNO8", "AA49"]);
+      const labelText = featureProperty(feature, ["parcelNumber", "LAND_NO"]) || (pNo8 ? formatParcel(pNo8) : "");
+      if (labelText) {
+        const center = featureMapCenter(feature);
+        if (center && Number.isFinite(center.lat) && Number.isFinite(center.lng)) {
+          L.marker([center.lat, center.lng], {
+            interactive: false,
+            keyboard: false,
+            pane: paneName,
+            zIndexOffset: -50,
+            icon: L.divIcon({
+              className: "v2-cadastre-area-label-icon",
+              html: `<span class="v2-cadastre-area-label">${escapeHtml(labelText)}</span>`,
+              iconSize: [0, 0],
+              iconAnchor: [0, 0],
+            }),
+          }).addTo(labelGroup);
+        }
+      }
+    });
+
+    state.areaLayer = areaGroup;
+    state.areaLabelLayer = labelGroup;
+    syncAreaLayerVisibility();
+
+    if (controls.bboxBadge) {
+      controls.bboxBadge.textContent = `${features.length} 筆`;
+      controls.bboxBadge.hidden = false;
+    }
+    if (controls.bboxClearBtn) controls.bboxClearBtn.hidden = false;
+    window.__notifyMapMarkersChanged?.();
+    return features.length;
+  }
+
+  async function loadViewportTainanCadastre() {
+    if (state.areaBusy) return;
+    const map = getMap();
+    if (!map || !window.L) {
+      showToast("地圖尚未完成初始化", "error");
+      return;
+    }
+    const center = map.getCenter();
+    if (
+      center.lng < TAINAN_BBOX_BOUNDS.minLng || center.lng > TAINAN_BBOX_BOUNDS.maxLng ||
+      center.lat < TAINAN_BBOX_BOUNDS.minLat || center.lat > TAINAN_BBOX_BOUNDS.maxLat
+    ) {
+      const msg = "目前地圖中心不在臺南市範圍內（整片載入僅支援臺南市；外縣市請用「🇹🇼 全臺地籍」單筆查詢）。";
+      setStatus(msg, { error: true });
+      showToast("目前位置不在臺南市範圍內", "error");
+      return;
+    }
+
+    const view = map.getBounds();
+    const spanLng = view.getEast() - view.getWest();
+    const spanLat = view.getNorth() - view.getSouth();
+    let xmin, ymin, xmax, ymax;
+    let autoNarrowed = false;
+    if (spanLng > 0.008 || spanLat > 0.008) {
+      autoNarrowed = true;
+      const halfLng = 0.0018;
+      const halfLat = 0.0016;
+      xmin = center.lng - halfLng;
+      xmax = center.lng + halfLng;
+      ymin = center.lat - halfLat;
+      ymax = center.lat + halfLat;
+    } else {
+      xmin = Math.max(TAINAN_BBOX_BOUNDS.minLng, view.getWest());
+      xmax = Math.min(TAINAN_BBOX_BOUNDS.maxLng, view.getEast());
+      ymin = Math.max(TAINAN_BBOX_BOUNDS.minLat, view.getSouth());
+      ymax = Math.min(TAINAN_BBOX_BOUNDS.maxLat, view.getNorth());
+    }
+    const bboxParam = [xmin, ymin, xmax, ymax].map(n => n.toFixed(6)).join(",");
+
+    state.areaBusy = true;
+    const origText = controls.bboxLoadBtn?.textContent || "🗺️ 載入目前視野地籍";
+    if (controls.bboxLoadBtn) {
+      controls.bboxLoadBtn.disabled = true;
+      controls.bboxLoadBtn.textContent = "⏳ 載入中…";
+    }
+    setStatus(autoNarrowed
+      ? "視角較廣，正在載入地圖中心周邊約 350 公尺臺南地籍…"
+      : "正在載入目前視野內的臺南地籍…");
+
+    try {
+      const resp = await fetch(`${bboxApiUrl()}?bbox=${encodeURIComponent(bboxParam)}`, {
+        signal: AbortSignal.timeout(22000),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.ok) {
+        throw new Error(data?.error || `區域地籍服務暫時無法回應（HTTP ${resp.status}）`);
+      }
+      const count = renderAreaOverlay(data.geojson);
+      if (!count) {
+        setStatus("此範圍內查無臺南地籍圖形。");
+        showToast("此範圍內查無臺南地籍圖形", "dup");
+        return;
+      }
+      if (autoNarrowed) {
+        map.fitBounds([[ymin, xmin], [ymax, xmax]], { padding: [24, 24], maxZoom: 18 });
+      }
+      const truncNote = data.exceededTransferLimit ? "（範圍達單次上限，可再放大載入細節）" : "";
+      const narrowNote = autoNarrowed ? "已自動縮小至中心周邊 350 公尺：" : "";
+      setStatus(`已載入 ${count} 筆臺南地籍${truncNote}；點任一地塊即可查看屬性或單筆收藏。`);
+      showToast(`${narrowNote}已載入 ${count} 筆臺南地籍（點地塊可收藏）`);
+      if (window.matchMedia("(max-width: 768px)").matches) setPanelOpen(false);
+    } catch (err) {
+      const msg = err?.name === "TimeoutError"
+        ? "區域地籍載入逾時，請稍後重試或縮小範圍。"
+        : (err?.message || "區域地籍載入失敗，請稍後重試。");
+      setStatus(msg, { error: true });
+      showToast(msg, "error");
+    } finally {
+      state.areaBusy = false;
+      if (controls.bboxLoadBtn) {
+        controls.bboxLoadBtn.disabled = false;
+        controls.bboxLoadBtn.textContent = origText;
+      }
+    }
   }
 
   function adapterUrl() {
@@ -1337,12 +1562,14 @@
     cadastreBookmarkLayers.clear();
     if (!cadastreLayerMasterVisible) {
       if (state.overlayLayer && map.hasLayer(state.overlayLayer)) map.removeLayer(state.overlayLayer);
+      syncAreaLayerVisibility();
       window.__notifyMapMarkersChanged?.();
       return;
     }
     if (state.overlayLayer && !map.hasLayer(state.overlayLayer)) {
       state.overlayLayer.addTo(map);
     }
+    syncAreaLayerVisibility();
     const paneName = "cadastrePaneV2";
     if (!map.getPane(paneName)) { map.createPane(paneName); map.getPane(paneName).style.zIndex = "450"; map.getPane(paneName).style.pointerEvents = "auto"; }
     cadastreBookmarks.forEach(b => {
@@ -1635,6 +1862,30 @@
       if (city) setStatus(`已選擇「${city.name}」；請選擇鄉鎮市區後輸入地段關鍵字。`);
     });
     document.addEventListener("click", (e) => {
+      const areaRetainBtn = e.target.closest("[data-cadastre-area-retain]");
+      if (areaRetainBtn) {
+        const idx = Number.parseInt(areaRetainBtn.dataset.cadastreAreaRetain, 10);
+        const feature = Number.isInteger(idx) ? state.areaFeatures[idx] : null;
+        if (!feature) {
+          showToast("找不到該筆地籍資料，請重新載入區域地籍", "error");
+          return;
+        }
+        const townName = featureProperty(feature, ["town", "TNAME"]) || "";
+        const sectionCode = featureProperty(feature, ["section", "SECT", "AA48"]) || "";
+        const sectionName = featureProperty(feature, ["sectionName", "SECNAME", "KCNT"]) || sectionCode;
+        const pNo8 = featureProperty(feature, ["parcelNo8", "LANDNO8", "AA49"]) || parcelNo8(featureProperty(feature, ["parcelNumber", "LAND_NO"]));
+        const tainanCity = getTainanCity() || { code: fixedCityCode, name: "臺南市" };
+        const matchedTown = tainanCity.towns?.find(t => t.name === townName) || { code: townName, name: townName };
+        const matchedSection = matchedTown.sections?.find(s => s.code === sectionCode || s.name === sectionName) || { code: sectionCode, name: sectionName };
+        const singlePayload = {
+          geojson: {
+            type: "FeatureCollection",
+            features: [feature],
+          },
+        };
+        addCadastreBookmark(tainanCity, matchedTown, matchedSection, pNo8, singlePayload);
+        return;
+      }
       if (!e.target.closest("[data-cadastre-retain-popup]") && !e.target.closest("[data-cadastre-retain]")) return;
       if (!currentCadastreData || !currentCadastrePayload) {
         setStatus("無可收藏的地籍資料，請重新查詢。", { error: true });
@@ -1643,6 +1894,8 @@
       }
       addCadastreBookmark(currentCadastreData.city || state.city, currentCadastreData.town, currentCadastreData.section, currentCadastreData.number, currentCadastrePayload);
     });
+    controls.bboxLoadBtn?.addEventListener("click", () => loadViewportTainanCadastre());
+    controls.bboxClearBtn?.addEventListener("click", () => clearAreaOverlay());
     document.addEventListener("click", (e) => {
       if (!controls.panel?.classList.contains("is-open")) return;
       if (e.target.closest("#v2CadastrePanel") || e.target.closest("#v2CadastreToggle") || e.target.closest(".v2-bookmark-tabs") || e.target.closest("#globalModal") || e.target.closest(".photo-viewer")) return;
@@ -1912,6 +2165,7 @@
     if (map) {
       map.on("click", () => { if (controls.panel?.classList.contains("is-open")) setPanelOpen(false); });
       map.on("dragstart zoomstart", () => { if (controls.panel?.classList.contains("is-open")) setPanelOpen(false); });
+      map.on("zoomend", () => syncAreaLayerVisibility());
     }
   }
 
@@ -1920,6 +2174,9 @@
     const union = L.latLngBounds([]);
     if (state.overlayLayer && typeof state.overlayLayer.getBounds === "function") {
       try { const b = state.overlayLayer.getBounds(); if (b && b.isValid()) union.extend(b); } catch {}
+    }
+    if (state.areaLayer && typeof state.areaLayer.getBounds === "function") {
+      try { const b = state.areaLayer.getBounds(); if (b && b.isValid()) union.extend(b); } catch {}
     }
     if (!includeHidden) {
       for (const layer of cadastreBookmarkLayers.values()) {
@@ -1955,13 +2212,13 @@
     key: "cadastre",
     label: "地籍套繪",
     icon: "🗺️",
-    hasData: () => cadastreBookmarks.length > 0 || Boolean(state.overlayLayer),
-    count: () => cadastreBookmarks.length + (state.overlayLayer ? 1 : 0),
-    visibleCount: () => !cadastreLayerMasterVisible ? 0 : (cadastreBookmarks.filter(b => b.visible !== false).length + (state.overlayLayer ? 1 : 0)),
-    isVisible: () => cadastreLayerMasterVisible && (cadastreBookmarks.some(b => b.visible !== false) || Boolean(state.overlayLayer)),
+    hasData: () => cadastreBookmarks.length > 0 || Boolean(state.overlayLayer) || Boolean(state.areaLayer),
+    count: () => cadastreBookmarks.length + (state.overlayLayer ? 1 : 0) + state.areaFeatures.length,
+    visibleCount: () => !cadastreLayerMasterVisible ? 0 : (cadastreBookmarks.filter(b => b.visible !== false).length + (state.overlayLayer ? 1 : 0) + state.areaFeatures.length),
+    isVisible: () => cadastreLayerMasterVisible && (cadastreBookmarks.some(b => b.visible !== false) || Boolean(state.overlayLayer) || Boolean(state.areaLayer)),
     setVisible: (v) => {
       cadastreLayerMasterVisible = Boolean(v);
-      if (cadastreLayerMasterVisible && !state.overlayLayer && cadastreBookmarks.length > 0 && cadastreBookmarks.every(b => b.visible === false)) {
+      if (cadastreLayerMasterVisible && !state.overlayLayer && !state.areaLayer && cadastreBookmarks.length > 0 && cadastreBookmarks.every(b => b.visible === false)) {
         cadastreBookmarks.forEach(b => b.visible = true);
         saveCadastreBookmarks();
         renderCadastreBookmarks();

@@ -1167,3 +1167,113 @@
     background: rgba(255, 255, 255, 0.3);
   }
 }
+
+/* 方案 A：區域整片載入（臺南限定） */
+.v2-cadastre-bbox-bar {
+  background: #fdf4ff;
+  border: 1px solid #f0abfc;
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.v2-cadastre-bbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.v2-cadastre-bbox-title {
+  color: #86198f;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.3;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.v2-cadastre-bbox-badge {
+  background: #a21caf;
+  color: #fff;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  padding: 3px 8px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.v2-cadastre-bbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.v2-cadastre-bbox-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid #c026d3;
+  border-radius: 7px;
+  background: #a21caf;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 800;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 0.15s ease, transform 0.1s ease, filter 0.15s ease;
+}
+.v2-cadastre-bbox-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.v2-cadastre-bbox-btn.is-clear {
+  flex: 0 0 auto;
+  background: #fff;
+  color: #86198f;
+  border-color: #d946ef;
+  padding: 6px 10px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .v2-cadastre-bbox-btn:not(:disabled):hover {
+    filter: brightness(1.06);
+    transform: translateY(-1px);
+  }
+}
+.v2-cadastre-bbox-btn:not(:disabled):active {
+  transform: translateY(0);
+  filter: brightness(0.95);
+}
+.v2-cadastre-bbox-hint {
+  margin: 0;
+  color: #701a75;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.v2-cadastre-area-label-icon {
+  background: transparent !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+.v2-cadastre-area-label {
+  display: inline-block;
+  transform: translate(-50%, -50%);
+  color: #a21caf;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow:
+    -1px -1px 0 rgba(255, 255, 255, 0.92),
+    1px -1px 0 rgba(255, 255, 255, 0.92),
+    -1px 1px 0 rgba(255, 255, 255, 0.92),
+    1px 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 3px rgba(255, 255, 255, 0.95);
+}
