@@ -156,10 +156,16 @@
     // Try IndexedDB first, fallback to localStorage
     if (window.__bookmarkDB) {
       window.__bookmarkDB.loadBookmarks("cadastre").then(data => {
-        if (Array.isArray(data)) { cadastreBookmarks = data; cadastreSelectedIds.clear(); renderCadastreBookmarks(); }
+        if (Array.isArray(data)) {
+          cadastreBookmarks = data.filter(b => b && b.id && b.town && b.section);
+          if (cadastreBookmarks.length) cadastreLayerMasterVisible = true;
+          cadastreSelectedIds.clear();
+          renderCadastreBookmarks();
+        }
       }).catch(() => {});
     } else {
-      cadastreBookmarks = JSON.parse(localStorage.getItem(CADASTRE_BOOKMARKS_KEY) || "[]");
+      cadastreBookmarks = loadCadastreBookmarks();
+      if (cadastreBookmarks.length) cadastreLayerMasterVisible = true;
       cadastreSelectedIds.clear();
       renderCadastreBookmarks();
     }
@@ -167,7 +173,10 @@
   // Async migration: load from IndexedDB if available, update in-memory array
   if (window.__bookmarkDB) {
     window.__bookmarkDB.loadBookmarks("cadastre").then(data => {
-      if (Array.isArray(data)) { cadastreBookmarks = data; renderCadastreBookmarks(); }
+      if (Array.isArray(data)) {
+        cadastreBookmarks = data.filter(b => b && b.id && b.town && b.section);
+        renderCadastreBookmarks();
+      }
     }).catch(() => {});
   }
 
@@ -1149,13 +1158,13 @@
     const area = featureProperty(feature, ["area", "AREA"]);
     const landUse = featureProperty(feature, ["landUse", "LUSE", "AA06"]);
     const evolution = resolutionText(resolution);
-    controls.result.innerHTML = `<strong>已套繪：${escapeHtml(sectionName)} ${escapeHtml(parcel)} 地號</strong><span>${evolution ? escapeHtml(evolution) : "地籍範圍已顯示在目前地圖上。點擊地圖上的範圍彈窗可保留。"}</span><dl class="v2-cadastre-summary"><dt>縣市</dt><dd>臺南市</dd><dt>鄉鎮市區</dt><dd>${escapeHtml(featureTown)}</dd><dt>地段</dt><dd>${escapeHtml(sectionName)}（${escapeHtml(sectionCode)}）</dd><dt>地號</dt><dd>${escapeHtml(parcel)}${parcelNo8 ? `（${escapeHtml(parcelNo8)}）` : ""}</dd>${evolution ? `<dt>資料演進</dt><dd>${escapeHtml(evolution)}</dd>` : ""}${area ? `<dt>面積</dt><dd>${escapeHtml(formatCadastreValue({ key: "AREA" }, area))}</dd>` : ""}${landUse ? `<dt>登記原因</dt><dd>${escapeHtml(landUse)}</dd>` : ""}</dl><details class="v2-cadastre-details" open><summary>完整地籍屬性</summary><dl class="v2-cadastre-detail-list">${detailRowsHtml(feature)}</dl></details>`;
+    const navUrl = googleNavigationUrl(featureMapCenter(feature));
+    controls.result.innerHTML = `<strong>已套繪：${escapeHtml(sectionName)} ${escapeHtml(parcel)} 地號</strong><span>${evolution ? escapeHtml(evolution) : "地籍範圍已顯示在目前地圖上，可於下方或地圖彈窗按「⭐ 收藏」保留。"}</span><dl class="v2-cadastre-summary"><dt>縣市</dt><dd>臺南市</dd><dt>鄉鎮市區</dt><dd>${escapeHtml(featureTown)}</dd><dt>地段</dt><dd>${escapeHtml(sectionName)}（${escapeHtml(sectionCode)}）</dd><dt>地號</dt><dd>${escapeHtml(parcel)}${parcelNo8 ? `（${escapeHtml(parcelNo8)}）` : ""}</dd>${evolution ? `<dt>資料演進</dt><dd>${escapeHtml(evolution)}</dd>` : ""}${area ? `<dt>面積</dt><dd>${escapeHtml(formatCadastreValue({ key: "AREA" }, area))}</dd>` : ""}${landUse ? `<dt>登記原因</dt><dd>${escapeHtml(landUse)}</dd>` : ""}</dl><details class="v2-cadastre-details" open><summary>完整地籍屬性</summary><dl class="v2-cadastre-detail-list">${detailRowsHtml(feature)}</dl></details><div class="v2-cadastre-result-actions" style="display:flex;gap:8px;margin-top:8px;">${navUrl ? `<a class="v2-cadastre-action" href="${navUrl}" target="_blank" rel="noopener" style="flex:1;text-decoration:none;font-size:12px;min-height:34px;display:flex;align-items:center;justify-content:center;">🗺️ 導航</a>` : ""}<button type="button" class="v2-cadastre-action is-secondary" data-cadastre-retain style="flex:1;font-size:12px;min-height:34px;cursor:pointer;">⭐ 收藏</button></div>`;
     controls.result.hidden = false;
     currentCadastreData = { city: state.city, town, section, number, feature, resolution, source: "tainan" };
   }
 
   function drawGeoJsonOverlay(payload, town, section, number) {
-    currentCadastrePayload = payload;
     const map = getMap();
     if (!map || !window.L) throw new Error("地圖尚未完成初始化。" );
     const collection = geoJsonCollection(payload);
@@ -1181,6 +1190,7 @@
     const bounds = state.overlayLayer.getBounds();
     if (bounds.isValid()) map.fitBounds(bounds, { padding: [32, 32], maxZoom: 20 });
     showGeoJsonResult(features[0], town, section, number, resolution);
+    currentCadastrePayload = payload;
     window.__notifyMapMarkersChanged?.();
     const firstFeatureLayer = state.overlayLayer.getLayers()[0];
     window.setTimeout(() => firstFeatureLayer?.openPopup(), 350);
@@ -1626,7 +1636,11 @@
     });
     document.addEventListener("click", (e) => {
       if (!e.target.closest("[data-cadastre-retain-popup]") && !e.target.closest("[data-cadastre-retain]")) return;
-      if (!currentCadastreData || !currentCadastrePayload) { setStatus("無可保留的資料", { error: true }); return; }
+      if (!currentCadastreData || !currentCadastrePayload) {
+        setStatus("無可收藏的地籍資料，請重新查詢。", { error: true });
+        showToast("無可收藏的地籍資料，請重新查詢", "error");
+        return;
+      }
       addCadastreBookmark(currentCadastreData.city || state.city, currentCadastreData.town, currentCadastreData.section, currentCadastreData.number, currentCadastrePayload);
     });
     document.addEventListener("click", (e) => {

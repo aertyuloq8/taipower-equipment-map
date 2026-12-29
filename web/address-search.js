@@ -45,10 +45,16 @@
     // Try IndexedDB first, fallback to localStorage
     if (window.__bookmarkDB) {
       window.__bookmarkDB.loadBookmarks("address").then(data => {
-        if (Array.isArray(data)) { addressBookmarks = data; addressSelectedIds.clear(); renderAddressBookmarks(); }
+        if (Array.isArray(data)) {
+          addressBookmarks = data.filter(b => b && b.id && (b.addr || b.address));
+          if (addressBookmarks.length) addressLayerMasterVisible = true;
+          addressSelectedIds.clear();
+          renderAddressBookmarks();
+        }
       }).catch(() => {});
     } else {
-      addressBookmarks = JSON.parse(localStorage.getItem(ADDRESS_BOOKMARKS_KEY) || "[]");
+      addressBookmarks = loadAddressBookmarks();
+      if (addressBookmarks.length) addressLayerMasterVisible = true;
       addressSelectedIds.clear();
       renderAddressBookmarks();
     }
@@ -56,7 +62,10 @@
   // Async migration: load from IndexedDB if available, update in-memory array
   if (window.__bookmarkDB) {
     window.__bookmarkDB.loadBookmarks("address").then(data => {
-      if (Array.isArray(data)) { addressBookmarks = data; renderAddressBookmarks(); }
+      if (Array.isArray(data)) {
+        addressBookmarks = data.filter(b => b && b.id && (b.addr || b.address));
+        renderAddressBookmarks();
+      }
     }).catch(() => {});
   }
   const state = {

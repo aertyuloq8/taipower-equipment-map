@@ -2503,7 +2503,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.67-tn";
+          verLink.textContent = "系統版本：v2.8.68-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -5235,8 +5235,17 @@ window.__appBooted = true;
             manifestHash,
           });
           const lsKeys = window.__BOOKMARK_LS_KEYS || { cadastre: "tp_cadastre_bookmarks_v1", address: "tp_address_bookmarks_v1", batch: "tp_batch_meter_bookmarks_v1" };
-          const cadastreBM = JSON.parse(localStorage.getItem(lsKeys.cadastre) || "[]");
-          const addressBM = JSON.parse(localStorage.getItem(lsKeys.address) || "[]");
+          let cadastreBM = [], addressBM = [];
+          if (window.__bookmarkDB) {
+            try { cadastreBM = await window.__bookmarkDB.loadBookmarks("cadastre") || []; } catch {}
+            try { addressBM = await window.__bookmarkDB.loadBookmarks("address") || []; } catch {}
+          }
+          if (!cadastreBM.length) {
+            try { cadastreBM = JSON.parse(localStorage.getItem(lsKeys.cadastre) || "[]"); } catch {}
+          }
+          if (!addressBM.length) {
+            try { addressBM = JSON.parse(localStorage.getItem(lsKeys.address) || "[]"); } catch {}
+          }
           const bookmarkInfo = (cadastreBM.length + addressBM.length > 0) ? `、收藏 ${cadastreBM.length} 筆地籍 + ${addressBM.length} 筆門牌` : "";
           GlobalModal.alert(`ZIP 匯出完成：${records.length} 筆紀錄、${photoCount} 張照片${bookmarkInfo}（${photoProfile === "compressed" ? "高畫質版" : "原圖"}）。解壓縮後可開啟 records.xlsx、巡檢卡或使用資料還原。${toCloud ? "並已上傳到雲端硬碟（" + cloudName + "）。" : ""}`);
         } catch (error) {
@@ -6003,6 +6012,26 @@ window.__appBooted = true;
         };
       }
 
+      function getBookmarkDedupKey(type, b) {
+        if (!b || typeof b !== "object") return String(b ?? "");
+        if (type === "cadastre") {
+          if ((b.town || b.townCode) && b.section && b.number) {
+            return `cad:${b.cityCode || "D"}|${b.townCode || b.town || ""}|${b.section}|${b.number}`;
+          }
+          return b.id || JSON.stringify(b);
+        }
+        if (type === "address") {
+          const addr = String(b.addr || b.address || "").trim();
+          const la = Number(b.la ?? b.lat);
+          const ln = Number(b.ln ?? b.lng);
+          if (addr && Number.isFinite(la) && Number.isFinite(ln)) {
+            return `addr:${addr}|${la.toFixed(5)}|${ln.toFixed(5)}`;
+          }
+          return b.id || addr || JSON.stringify(b);
+        }
+        return b.uid || b.id || b.custNo || b.number || b.address || b.addr || JSON.stringify(b);
+      }
+
       function getBookmarkModuleButton(type, action) {
         if (type === "cadastre") {
           if (action === "upload") return document.getElementById("v2CadastreDriveUpload");
@@ -6392,7 +6421,7 @@ window.__appBooted = true;
               bookmarkDriveProgressHide(type);
               GlobalModal.show({
                 title: `☁️ 選擇雲端「${cfg.label}」備份`,
-                content: `<div style="font-size:13px; color:#334155; margin-bottom:8px;">本機目前已有 <strong>${currentBookmarks.length}</strong> 筆「${cfg.label}」。請選擇要操作的檔案（已自動隱藏無照片的分享派工檔）：</div>` +
+                content: `<div style="font-size:13px; color:#334155; margin-bottom:8px;">本機目前已有 <strong>${currentBookmarks.length}</strong> 筆「${cfg.label}」。請選擇要操作的檔案${type === "batch" ? "（已自動隱藏無照片的分享派工檔）" : ""}：</div>` +
                   fileRows +
                   directReportBtnHtml +
                   '<button type="button" style="margin-top:8px; width:100%; padding:6px 8px; border:1px solid #86efac; border-radius:5px; background:#f0fdf4; color:#166534; font-size:12px; font-weight:700; cursor:pointer;" onclick="window.__v2BmDriveOpenTrash()">♻️ 查看雲端垃圾桶</button>',
@@ -6604,10 +6633,12 @@ window.__appBooted = true;
                     }
                   });
                 }
-                const existKeys = new Set(currentBookmarks.map(b => b.id || b.custNo || b.number || b.address || b.addr || JSON.stringify(b)));
+                const existKeys = new Set(currentBookmarks.map(b => getBookmarkDedupKey(type, b)));
                 const newItems = downloaded.filter(b => {
-                  const k = b.id || b.custNo || b.number || b.address || b.addr || JSON.stringify(b);
-                  return !existKeys.has(k);
+                  const k = getBookmarkDedupKey(type, b);
+                  if (existKeys.has(k)) return false;
+                  existKeys.add(k);
+                  return true;
                 });
                 bookmarkAdded = newItems.length;
                 mergedBookmarks = [...currentBookmarks, ...newItems];
@@ -7163,8 +7194,13 @@ window.__appBooted = true;
           if (!localBm.length) {
             try { localBm = JSON.parse(localStorage.getItem(bmKey) || "[]"); } catch {}
           }
-          const localIds = new Set(localBm.map(b => b.id || b.address || JSON.stringify(b)));
-          const newBm = remoteBm.filter(b => !localIds.has(b.id || b.address || JSON.stringify(b)));
+          const localIds = new Set(localBm.map(b => getBookmarkDedupKey(bmTypeShort, b)));
+          const newBm = remoteBm.filter(b => {
+            const k = getBookmarkDedupKey(bmTypeShort, b);
+            if (localIds.has(k)) return false;
+            localIds.add(k);
+            return true;
+          });
           if (newBm.length) {
             localBm.push(...newBm);
             bookmarksAdded += newBm.length;
