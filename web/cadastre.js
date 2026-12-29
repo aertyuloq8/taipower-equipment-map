@@ -84,8 +84,9 @@
     activeLoadingToast = api;
     return api;
   }
-  const requestTimeoutMs = 45_000;
+  const requestTimeoutMs = 10_000;
   const taiwanRequestTimeoutMs = 15_000;
+  const tainanEarlyFallbackMs = 4_000;
   const CADASTRE_SOURCE_KEY = "tp_cadastre_source_v1";
   const SOURCE_DESCRIPTIONS = {
     tainan: "臺南市地政向量圖層，支援完整屬性與重測／合併前舊地號轉換。",
@@ -810,7 +811,7 @@
 
     try {
       const resp = await fetch(`${bboxApiUrl()}?bbox=${encodeURIComponent(bboxParam)}`, {
-        signal: AbortSignal.timeout(22000),
+        signal: AbortSignal.timeout(12000),
       });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.ok) {
@@ -832,7 +833,7 @@
       if (window.matchMedia("(max-width: 768px)").matches) setPanelOpen(false);
     } catch (err) {
       const msg = err?.name === "TimeoutError"
-        ? "區域地籍載入逾時，請稍後重試或縮小範圍。"
+        ? "臺南地政圖台可能維護中（區域載入逾時），單筆查詢將自動備援改用全臺地籍。"
         : (err?.message || "區域地籍載入失敗，請稍後重試。");
       setStatus(msg, { error: true });
       showToast(msg, "error");
@@ -855,7 +856,43 @@
       : "geojson";
   }
 
-  function requestParcel(params) {
+  function tainanParcelApiUrl() {
+    if (Object.prototype.hasOwnProperty.call(window, "CADASTRE_TAINAN_PARCEL_API_URL")) {
+      return String(window.CADASTRE_TAINAN_PARCEL_API_URL || "").trim();
+    }
+    return "https://taipower-taiwan-map.vercel.app/api/tainan-parcel";
+  }
+
+  async function requestParcelTainanVercel(params) {
+    const baseUrl = tainanParcelApiUrl();
+    const url = new URL(baseUrl, window.location.href);
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") url.searchParams.set(key, value);
+    });
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), requestTimeoutMs) : null;
+    try {
+      const response = await fetch(url.toString(), {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller?.signal,
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || payload?.ok === false || payload?.error) {
+        throw new Error(String(payload?.error || `臺南地籍服務暫時無法連線（HTTP ${response.status}）。`));
+      }
+      return payload;
+    } catch (error) {
+      if (error?.name === "AbortError" || error?.name === "TimeoutError") {
+        throw new Error("臺南地籍查詢逾時（10 秒），可能正在維護中。");
+      }
+      throw error;
+    } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+    }
+  }
+
+  function requestParcelJsonp(params) {
     const baseUrl = adapterUrl();
     if (!baseUrl) throw new Error("尚未設定地籍查詢服務網址。" );
     return new Promise((resolve, reject) => {
@@ -899,6 +936,13 @@
         settle(reject, error);
       }
     });
+  }
+
+  function requestParcel(params) {
+    if (adapterMode() !== "image" && tainanParcelApiUrl()) {
+      return requestParcelTainanVercel(params);
+    }
+    return requestParcelJsonp(params);
   }
 
   function taiwanApiUrl() {
@@ -1522,6 +1566,13 @@
     setBusy(true);
     const imageMode = adapterMode() === "image";
     setStatus(imageMode ? "查詢地籍圖片並套繪中…" : "查詢地籍範圍並套繪中…", { loading: true });
+    const earlyFallbackTimer = (!imageMode && section.office)
+      ? window.setTimeout(() => {
+          if (requestSequence !== state.requestSequence) return;
+          setFallbackVisible(true);
+          setStatus("臺南地籍回應較慢，可先點下方改用全臺地籍，或等待自動備援…", { loading: true });
+        }, tainanEarlyFallbackMs)
+      : null;
     try {
       const payload = await requestParcel({
         city: city.code,
@@ -1533,6 +1584,8 @@
         number,
       });
       if (requestSequence !== state.requestSequence) return;
+      if (earlyFallbackTimer !== null) window.clearTimeout(earlyFallbackTimer);
+      setFallbackVisible(false);
       drawParcelOverlay(payload, town, section, number, city);
       const resolution = parcelResolution(payload);
       setStatus(imageMode
@@ -1540,10 +1593,34 @@
         : (resolution?.type === "resurvey" ? "已完成重測後地籍面套繪。" : "已完成地籍範圍套繪。"));
       setPanelOpen(false);
     } catch (error) {
+      if (earlyFallbackTimer !== null) window.clearTimeout(earlyFallbackTimer);
       if (requestSequence !== state.requestSequence) return;
+      if (section.office) {
+        setFallbackVisible(false);
+        setStatus("臺南地籍暫時無法連線，已自動改用「🇹🇼 全臺地籍」查詢中…", { loading: true });
+        try {
+          const twPayload = await requestParcelTaiwan({
+            city: city.code,
+            office: section.office,
+            sect: section.code,
+            number,
+          });
+          if (requestSequence !== state.requestSequence) return;
+          drawImageOverlay(twPayload, town, section, number, city);
+          setStatus("臺南地籍暫時無法連線，已自動改用「🇹🇼 全臺地籍」完成套繪。");
+          showToast("臺南地籍暫時異常，已自動改用全臺地籍套繪");
+          setPanelOpen(false);
+          return;
+        } catch (twErr) {
+          if (requestSequence !== state.requestSequence) return;
+          setStatus(String(twErr?.message || error?.message || "地籍查詢失敗。"), { error: true });
+          setFallbackVisible(true);
+          return;
+        }
+      }
       setStatus(String(error?.message || "地籍查詢失敗。"), { error: true });
-      if (section.office) setFallbackVisible(true);
     } finally {
+      if (earlyFallbackTimer !== null) window.clearTimeout(earlyFallbackTimer);
       if (requestSequence === state.requestSequence) setBusy(false);
     }
   }
@@ -1919,13 +1996,11 @@
       setCadastreSource(targetSource);
     });
     controls.fallbackBtn?.addEventListener("click", () => {
+      state.requestSequence += 1;
+      setBusy(false);
       setFallbackVisible(false);
       setCadastreSource("taiwan", { persist: true, silent: true });
-      if (typeof controls.form?.requestSubmit === "function") {
-        controls.form.requestSubmit();
-      } else {
-        submit(new Event("submit", { cancelable: true }));
-      }
+      submit(new Event("submit", { cancelable: true }));
     });
     controls.city?.addEventListener("change", () => {
       prepareNextQuery();

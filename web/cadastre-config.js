@@ -8,5 +8,6 @@ window.CADASTRE_GAS_SUPPORTED_CITY_CODES = ["D"];
 window.CADASTRE_GAS_MODE = "geojson";
 window.CADASTRE_DROPDOWN_DATA_URL = "../data/cadastral-dropdowns-tw.json";
 window.CADASTRE_TAIWAN_API_URL = "https://taipower-taiwan-map.vercel.app/api/cadastre";
+window.CADASTRE_TAINAN_PARCEL_API_URL = "https://taipower-taiwan-map.vercel.app/api/tainan-parcel";
 window.CADASTRE_TAINAN_BBOX_API_URL = "https://taipower-taiwan-map.vercel.app/api/tainan-bbox";
 window.CADASTRE_OCR_API_URL = "https://taipower-taiwan-map.vercel.app/api/cadastre-ocr";
