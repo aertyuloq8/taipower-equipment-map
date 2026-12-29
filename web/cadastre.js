@@ -2203,29 +2203,35 @@
   }
 
   function applyOcrSelectionToBatch({ cityName, townName, sectionCode, sectionName }) {
-    if (!state.cities.length) return [];
+    if (!state.cities.length) return { matched: [], hasCity: false, hasTown: false, hasSection: false };
     const normCity = normalizeSectionLookup(cityName);
-    let city = normCity
+    const matchedCity = normCity
       ? state.cities.find(c => normalizeSectionLookup(c.name) === normCity || normalizeSectionLookup(c.name).includes(normCity))
       : null;
-    if (!city) city = getTainanCity() || state.cities[0] || null;
-    if (!city) return [];
+    const hasCity = Boolean(matchedCity);
+    const city = matchedCity || getTainanCity() || state.cities[0] || null;
+    if (!city) return { matched: [], hasCity: false, hasTown: false, hasSection: false };
 
-    const matchedNotes = [];
+    const matched = [];
     if (controls.batchCity) controls.batchCity.value = city.code;
-    matchedNotes.push(city.name);
 
     const normTown = normalizeSectionLookup(townName);
     const town = normTown
       ? city.towns?.find(t => normalizeSectionLookup(t.name) === normTown || normalizeSectionLookup(t.name).includes(normTown))
       : null;
+    const hasTown = Boolean(town);
+    if (hasCity || hasTown) matched.push(city.name);
+
     populateBatchTowns(city, town?.code || "");
+    let hasSection = false;
     if (town) {
-      matchedNotes.push(town.name);
+      matched.push(town.name);
       const secCode = String(sectionCode || "").replace(/\D/g, "");
+      const secCodeNum = secCode ? String(Number(secCode)) : "";
       const normSec = normalizeSectionLookup(sectionName);
       let section = secCode
-        ? town.sections?.find(s => String(s.code) === secCode)
+        ? (town.sections?.find(s => String(s.code) === secCode)
+          || town.sections?.find(s => /^\d+$/.test(String(s.code)) && String(Number(s.code)) === secCodeNum))
         : null;
       if (!section && normSec) {
         section = town.sections?.find(s => normalizeSectionLookup(s.name) === normSec)
@@ -2233,9 +2239,12 @@
       }
       if (controls.batchSectionSearch) controls.batchSectionSearch.value = section ? section.name : (sectionName || "");
       populateBatchSections(town, section ? "" : (sectionName || ""), section?.code || "");
-      if (section) matchedNotes.push(`${section.name}(${section.code})`);
+      if (section) {
+        hasSection = true;
+        matched.push(`${section.name}(${section.code})`);
+      }
     }
-    return matchedNotes;
+    return { matched, hasCity, hasTown, hasSection };
   }
 
   async function compressImageForOcr(file) {
@@ -2298,7 +2307,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ imageBase64: base64, mimeType }),
-        signal: AbortSignal.timeout(35000),
+        signal: AbortSignal.timeout(55000),
       });
       const data = await resp.json().catch(() => null);
       if (!resp.ok || !data?.ok) {
@@ -2306,7 +2315,7 @@
       }
 
       await initBatchCadastreDropdowns();
-      const matched = applyOcrSelectionToBatch({
+      const { matched, hasTown, hasSection } = applyOcrSelectionToBatch({
         cityName: data.city,
         townName: data.town,
         sectionCode: data.sectionCode,
@@ -2317,10 +2326,14 @@
         controls.batchParcels.value = parcels.join(", ");
       }
       updateBatchParsedCount();
-      const locStr = matched.length ? matched.join(" · ") : "未自動辨識出地段，請手動選擇";
       const noteStr = data.notes ? `｜提示：${data.notes}` : "";
-      setOcrStatus(`✅ 辨識完成：共 ${parcels.length} 筆地號（${locStr}）${noteStr}`);
-      showToast(parcels.length ? `已辨識出 ${parcels.length} 筆地號，確認後按「批次查詢並全部收藏」` : "未辨識到清晰地號，可手動補充", parcels.length ? "ok" : "dup");
+      if (!hasTown || !hasSection) {
+        setOcrStatus(`✅ 已辨識出 ${parcels.length} 筆地號${matched.length ? `（${matched.join(" · ")}）` : ""}；⚠️ 圖中未含完整行政區／地段文字，請先於下方手動選擇行政區與地段（截圖時保留國土測繪「查詢結果」或「定位查詢」面板即可自動帶入）${noteStr}`);
+        showToast(parcels.length ? `已辨識 ${parcels.length} 筆地號，請手動選擇行政區與地段` : "未辨識到清晰地號，可手動補充", "dup");
+      } else {
+        setOcrStatus(`✅ 辨識完成：共 ${parcels.length} 筆地號（${matched.join(" · ")}）${noteStr}`);
+        showToast(parcels.length ? `已辨識出 ${parcels.length} 筆地號，確認後按「批次查詢並全部收藏」` : "未辨識到清晰地號，可手動補充", parcels.length ? "ok" : "dup");
+      }
     } catch (err) {
       const msg = err?.name === "TimeoutError"
         ? "圖片辨識逾時，請稍後重試或縮小圖片。"
