@@ -130,6 +130,26 @@
     bboxLoadBtn: document.getElementById("v2CadastreLoadViewportBtn"),
     bboxClearBtn: document.getElementById("v2CadastreClearAreaBtn"),
     bboxHint: document.getElementById("v2CadastreBboxHint"),
+    ocrFile: document.getElementById("v2CadastreOcrFile"),
+    ocrPickBtn: document.getElementById("v2CadastreOcrPickBtn"),
+    ocrPasteBtn: document.getElementById("v2CadastreOcrPasteBtn"),
+    ocrPreviewWrap: document.getElementById("v2CadastreOcrPreviewWrap"),
+    ocrPreviewImg: document.getElementById("v2CadastreOcrPreviewImg"),
+    ocrStatus: document.getElementById("v2CadastreOcrStatus"),
+    batchCity: document.getElementById("v2CadastreBatchCity"),
+    batchTown: document.getElementById("v2CadastreBatchTown"),
+    batchSectionSearch: document.getElementById("v2CadastreBatchSectionSearch"),
+    batchSection: document.getElementById("v2CadastreBatchSection"),
+    batchParcels: document.getElementById("v2CadastreBatchParcels"),
+    batchParsedCount: document.getElementById("v2CadastreBatchParsedCount"),
+    batchCleanBtn: document.getElementById("v2CadastreBatchCleanBtn"),
+    batchEngine: document.getElementById("v2CadastreBatchEngine"),
+    batchRunBtn: document.getElementById("v2CadastreBatchRunBtn"),
+    batchStopBtn: document.getElementById("v2CadastreBatchStopBtn"),
+    batchProgress: document.getElementById("v2CadastreBatchProgress"),
+    batchProgressFill: document.getElementById("v2CadastreBatchProgressFill"),
+    batchProgressText: document.getElementById("v2CadastreBatchProgressText"),
+    batchSummary: document.getElementById("v2CadastreBatchSummary"),
   };
   const CADASTRE_BOOKMARKS_KEY = "tp_cadastre_bookmarks_v1";
   function loadCadastreBookmarks() {
@@ -673,8 +693,8 @@
     state.areaFeatures = features;
     cadastreLayerMasterVisible = true;
 
-    const defaultStyle = { color: "#c026d3", weight: 1.5, fillColor: "#e879f9", fillOpacity: 0.08 };
-    const hoverStyle = { color: "#86198f", weight: 2.5, fillColor: "#d946ef", fillOpacity: 0.24 };
+    const defaultStyle = { color: "#d946ef", weight: 1.8, fillColor: "#e879f9", fillOpacity: 0.06 };
+    const hoverStyle = { color: "#f0abfc", weight: 2.8, fillColor: "#d946ef", fillOpacity: 0.22 };
 
     const areaGroup = L.featureGroup();
     const labelGroup = L.layerGroup();
@@ -1639,13 +1659,18 @@
     });
     window.__notifyMapMarkersChanged?.();
   }
-  function addCadastreBookmark(city, town, section, number, payload) {
+  function addCadastreBookmark(city, town, section, number, payload, options = {}) {
+    const silent = Boolean(options.silent);
+    const deferRender = Boolean(options.deferRender);
     try {
       const cityCode = city?.code || fixedCityCode;
       const cityName = city?.name || "臺南市";
       const exists = cadastreBookmarks.some(b => (b.cityCode || fixedCityCode) === cityCode && b.townCode === town.code && b.section === section.code && b.number === number);
-      if (exists) { showToast(`已收藏過 ${section.name} ${formatParcel(number)}`, "dup"); return; }
-      const id = `${cityCode}_${town.code}_${section.code}_${number}_${Date.now()}`;
+      if (exists) {
+        if (!silent) showToast(`已收藏過 ${section.name} ${formatParcel(number)}`, "dup");
+        return "exists";
+      }
+      const id = `${cityCode}_${town.code}_${section.code}_${number}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const layers = imageLayers(payload);
       if (layers.length) {
         const meta = extractTaiwanMeta(payload, section);
@@ -1690,10 +1715,16 @@
         });
       }
       cadastreLayerMasterVisible = true;
-      saveCadastreBookmarks();
-      renderCadastreBookmarks();
-      showToast(`已收藏 ${section.name} ${formatParcel(number)}`);
-    } catch (e) { showToast("收藏失敗", "error"); }
+      if (!deferRender) {
+        saveCadastreBookmarks();
+        renderCadastreBookmarks();
+      }
+      if (!silent) showToast(`已收藏 ${section.name} ${formatParcel(number)}`);
+      return "added";
+    } catch (e) {
+      if (!silent) showToast("收藏失敗", "error");
+      return "error";
+    }
   }
   function bindBookmarkTabs() {
     document.querySelectorAll(".v2-tab-btn[data-panel='cadastre']").forEach(btn => {
@@ -1708,6 +1739,9 @@
           pane.classList.toggle("is-active", isActive);
           pane.hidden = !isActive;
         });
+        if (tab === "batch") {
+          initBatchCadastreDropdowns();
+        }
       });
     });
     const cadastreListEl = document.getElementById("v2CadastreBookmarks");
@@ -1896,6 +1930,7 @@
     });
     controls.bboxLoadBtn?.addEventListener("click", () => loadViewportTainanCadastre());
     controls.bboxClearBtn?.addEventListener("click", () => clearAreaOverlay());
+    bindCadastreOcrBatchEvents();
     document.addEventListener("click", (e) => {
       if (!controls.panel?.classList.contains("is-open")) return;
       if (e.target.closest("#v2CadastrePanel") || e.target.closest("#v2CadastreToggle") || e.target.closest(".v2-bookmark-tabs") || e.target.closest("#globalModal") || e.target.closest(".photo-viewer")) return;
@@ -1995,6 +2030,543 @@
       .replace(/[庄庒莊]/g, "庄")
       .replace(/[袓祖]/g, "祖")
       .replace(/[藔寮]/g, "寮");
+  }
+
+  // ===== 方案 B：圖片 AI 辨識地號（Vercel 共用免費 Key）＋ 批次查詢一鍵收藏 =====
+  const BATCH_PARCELS_MAX = 120;
+  let _batchDropdownReady = false;
+  let _batchRunning = false;
+  let _batchAbort = false;
+  let _ocrBusy = false;
+  let _ocrPreviewObjectUrl = null;
+
+  function ocrApiUrl() {
+    return String(window.CADASTRE_OCR_API_URL || "https://taipower-taiwan-map.vercel.app/api/cadastre-ocr").trim();
+  }
+
+  function setOcrStatus(text, { error = false } = {}) {
+    if (!controls.ocrStatus) return;
+    controls.ocrStatus.textContent = text || "";
+    controls.ocrStatus.classList.toggle("is-error", Boolean(error));
+  }
+
+  function setBatchSummary(html, { warn = false } = {}) {
+    if (!controls.batchSummary) return;
+    if (!html) {
+      controls.batchSummary.hidden = true;
+      controls.batchSummary.innerHTML = "";
+      return;
+    }
+    controls.batchSummary.hidden = false;
+    controls.batchSummary.classList.toggle("is-warn", Boolean(warn));
+    controls.batchSummary.innerHTML = html;
+  }
+
+  function setBatchProgress(percent, text, show = true) {
+    if (!controls.batchProgress) return;
+    controls.batchProgress.hidden = !show;
+    if (controls.batchProgressFill) {
+      controls.batchProgressFill.style.width = `${Math.max(0, Math.min(100, Number(percent) || 0))}%`;
+    }
+    if (controls.batchProgressText) controls.batchProgressText.textContent = text || "";
+  }
+
+  function formatParcelShort(raw) {
+    const s = String(raw || "").trim();
+    if (/^\d{8}$/.test(s)) return formatParcel(s);
+    const m = s.match(/^(\d{1,4})(?:-(\d{1,4}))?$/);
+    if (!m) return s;
+    const p = Number(m[1]);
+    const c = Number(m[2] || 0);
+    return c > 0 ? `${p}-${c}` : String(p);
+  }
+
+  function expandCadastreParcelTokens(rawText) {
+    const text = String(rawText || "")
+      .normalize("NFKC")
+      .replace(/[－—–]/g, "-")
+      .replace(/[～〜]/g, "~")
+      .replace(/之/g, "-")
+      .replace(/\.\./g, "~")
+      .replace(/[至到]/g, "~")
+      .replace(/地號|號/g, "");
+    const tokens = text.split(/[\s,，、;；\n\r]+/).map(t => t.trim()).filter(Boolean);
+    const seen = new Set();
+    const out = [];
+    const pushOne = (p, c = 0) => {
+      if (!Number.isInteger(p) || p <= 0 || p > 9999 || c < 0 || c > 9999) return;
+      const val = c > 0 ? `${p}-${c}` : String(p);
+      if (seen.has(val) || out.length >= BATCH_PARCELS_MAX) return;
+      seen.add(val);
+      out.push(val);
+    };
+
+    for (const tok of tokens) {
+      if (out.length >= BATCH_PARCELS_MAX) break;
+      if (tok.includes("~")) {
+        const rangeParts = tok.split("~").map(s => s.trim()).filter(Boolean);
+        if (rangeParts.length === 2) {
+          const m1 = rangeParts[0].match(/^(\d{1,4})(?:-(\d{1,4}))?$/);
+          const m2 = rangeParts[1].match(/^(\d{1,4})(?:-(\d{1,4}))?$/);
+          if (m1 && m2) {
+            const p1 = Number(m1[1]), c1 = Number(m1[2] || 0);
+            const p2 = Number(m2[1]), c2 = Number(m2[2] || 0);
+            if (p1 === p2 && m1[2] !== undefined && m2[2] !== undefined && c2 >= c1) {
+              for (let c = c1; c <= c2 && out.length < BATCH_PARCELS_MAX; c++) pushOne(p1, c);
+              continue;
+            }
+            if (c1 === c2 && p2 >= p1) {
+              for (let p = p1; p <= p2 && out.length < BATCH_PARCELS_MAX; p++) pushOne(p, c1);
+              continue;
+            }
+            pushOne(p1, c1);
+            pushOne(p2, c2);
+            continue;
+          }
+        }
+      }
+      if (/^\d{8}$/.test(tok)) {
+        pushOne(Number(tok.slice(0, 4)), Number(tok.slice(4)));
+        continue;
+      }
+      const m = tok.match(/^(\d{1,4})(?:-(\d{1,4}))?$/);
+      if (m) pushOne(Number(m[1]), Number(m[2] || 0));
+    }
+    return out;
+  }
+
+  function updateBatchParsedCount() {
+    const list = expandCadastreParcelTokens(controls.batchParcels?.value || "");
+    if (controls.batchParsedCount) controls.batchParsedCount.textContent = `${list.length} 筆`;
+    return list;
+  }
+
+  function populateBatchTowns(city, preferTownCode = "") {
+    if (!controls.batchTown || !controls.batchSection) return;
+    const towns = Array.isArray(city?.towns) ? city.towns : [];
+    replaceOptions(
+      controls.batchTown,
+      towns.map(t => ({ code: t.code, name: t.name, label: t.name })),
+      towns.length ? "請選擇鄉鎮市區" : "此縣市無行政區"
+    );
+    controls.batchTown.disabled = !towns.length;
+    if (preferTownCode && towns.some(t => t.code === preferTownCode)) {
+      controls.batchTown.value = preferTownCode;
+    }
+    const selTown = towns.find(t => t.code === controls.batchTown.value) || null;
+    populateBatchSections(selTown, "");
+  }
+
+  function populateBatchSections(town, keyword = "", preferSectionCode = "") {
+    if (!controls.batchSection || !controls.batchSectionSearch) return;
+    const allSecs = Array.isArray(town?.sections) ? town.sections : [];
+    controls.batchSectionSearch.disabled = !allSecs.length;
+    const kw = normalizeSectionLookup(keyword);
+    const filtered = kw
+      ? allSecs.filter(s =>
+          normalizeSectionLookup(s.name).includes(kw) ||
+          normalizeText(s.code).includes(normalizeText(keyword))
+        )
+      : allSecs;
+    replaceOptions(
+      controls.batchSection,
+      filtered.map(s => ({ code: s.code, name: s.name, label: `${s.name}（${s.code}）` })),
+      filtered.length ? "請選擇地段" : (allSecs.length ? "查無符合地段" : "請先選行政區")
+    );
+    controls.batchSection.disabled = !filtered.length;
+    if (preferSectionCode && filtered.some(s => s.code === preferSectionCode)) {
+      controls.batchSection.value = preferSectionCode;
+    } else if (filtered.length === 1) {
+      controls.batchSection.value = filtered[0].code;
+    }
+  }
+
+  async function initBatchCadastreDropdowns() {
+    if (!controls.batchCity) return;
+    try {
+      await ensureDropdowns();
+    } catch {
+      return;
+    }
+    if (_batchDropdownReady && controls.batchCity.options.length > 1) return;
+    replaceOptions(
+      controls.batchCity,
+      state.cities.map(c => ({ code: c.code, name: c.name, label: c.name })),
+      "請選擇縣市"
+    );
+    const defaultCity = getTainanCity() || state.cities[0] || null;
+    if (defaultCity) {
+      controls.batchCity.value = defaultCity.code;
+      populateBatchTowns(defaultCity);
+    }
+    _batchDropdownReady = true;
+  }
+
+  function applyOcrSelectionToBatch({ cityName, townName, sectionCode, sectionName }) {
+    if (!state.cities.length) return [];
+    const normCity = normalizeSectionLookup(cityName);
+    let city = normCity
+      ? state.cities.find(c => normalizeSectionLookup(c.name) === normCity || normalizeSectionLookup(c.name).includes(normCity))
+      : null;
+    if (!city) city = getTainanCity() || state.cities[0] || null;
+    if (!city) return [];
+
+    const matchedNotes = [];
+    if (controls.batchCity) controls.batchCity.value = city.code;
+    matchedNotes.push(city.name);
+
+    const normTown = normalizeSectionLookup(townName);
+    const town = normTown
+      ? city.towns?.find(t => normalizeSectionLookup(t.name) === normTown || normalizeSectionLookup(t.name).includes(normTown))
+      : null;
+    populateBatchTowns(city, town?.code || "");
+    if (town) {
+      matchedNotes.push(town.name);
+      const secCode = String(sectionCode || "").replace(/\D/g, "");
+      const normSec = normalizeSectionLookup(sectionName);
+      let section = secCode
+        ? town.sections?.find(s => String(s.code) === secCode)
+        : null;
+      if (!section && normSec) {
+        section = town.sections?.find(s => normalizeSectionLookup(s.name) === normSec)
+          || town.sections?.find(s => normalizeSectionLookup(s.name).includes(normSec) || normSec.includes(normalizeSectionLookup(s.name)));
+      }
+      if (controls.batchSectionSearch) controls.batchSectionSearch.value = section ? section.name : (sectionName || "");
+      populateBatchSections(town, section ? "" : (sectionName || ""), section?.code || "");
+      if (section) matchedNotes.push(`${section.name}(${section.code})`);
+    }
+    return matchedNotes;
+  }
+
+  async function compressImageForOcr(file) {
+    const MAX_DIM = 1600;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const ratio = Math.min(1, MAX_DIM / Math.max(bitmap.width, bitmap.height));
+      const w = Math.max(1, Math.round(bitmap.width * ratio));
+      const h = Math.max(1, Math.round(bitmap.height * ratio));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(bitmap, 0, 0, w, h);
+      bitmap.close?.();
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      return { base64: dataUrl.split(",")[1], mimeType: "image/jpeg", dataUrl };
+    } catch {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || "");
+          resolve({
+            base64: dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl,
+            mimeType: file.type || "image/jpeg",
+            dataUrl,
+          });
+        };
+        reader.onerror = () => reject(new Error("無法讀取圖片檔案"));
+        reader.readAsDataURL(file);
+      });
+    }
+  }
+
+  async function recognizeCadastreImage(file) {
+    if (!file || _ocrBusy) return;
+    if (!String(file.type || "").startsWith("image/")) {
+      showToast("請選擇圖片檔（JPG / PNG / WebP）", "error");
+      return;
+    }
+    _ocrBusy = true;
+    if (controls.ocrPickBtn) controls.ocrPickBtn.disabled = true;
+    if (controls.ocrPasteBtn) controls.ocrPasteBtn.disabled = true;
+    if (controls.ocrPreviewWrap) controls.ocrPreviewWrap.hidden = false;
+    setBatchSummary("");
+    setOcrStatus("⏳ 正在壓縮並辨識地段與地號…");
+
+    try {
+      if (_ocrPreviewObjectUrl) {
+        try { URL.revokeObjectURL(_ocrPreviewObjectUrl); } catch {}
+        _ocrPreviewObjectUrl = null;
+      }
+      _ocrPreviewObjectUrl = URL.createObjectURL(file);
+      if (controls.ocrPreviewImg) controls.ocrPreviewImg.src = _ocrPreviewObjectUrl;
+
+      const { base64, mimeType } = await compressImageForOcr(file);
+      const resp = await fetch(ocrApiUrl(), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageBase64: base64, mimeType }),
+        signal: AbortSignal.timeout(35000),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data?.ok) {
+        throw new Error(data?.error || `圖片辨識失敗（HTTP ${resp.status}）`);
+      }
+
+      await initBatchCadastreDropdowns();
+      const matched = applyOcrSelectionToBatch({
+        cityName: data.city,
+        townName: data.town,
+        sectionCode: data.sectionCode,
+        sectionName: data.sectionName,
+      });
+      const parcels = Array.isArray(data.parcels) ? data.parcels : [];
+      if (controls.batchParcels) {
+        controls.batchParcels.value = parcels.join(", ");
+      }
+      updateBatchParsedCount();
+      const locStr = matched.length ? matched.join(" · ") : "未自動辨識出地段，請手動選擇";
+      const noteStr = data.notes ? `｜提示：${data.notes}` : "";
+      setOcrStatus(`✅ 辨識完成：共 ${parcels.length} 筆地號（${locStr}）${noteStr}`);
+      showToast(parcels.length ? `已辨識出 ${parcels.length} 筆地號，確認後按「批次查詢並全部收藏」` : "未辨識到清晰地號，可手動補充", parcels.length ? "ok" : "dup");
+    } catch (err) {
+      const msg = err?.name === "TimeoutError"
+        ? "圖片辨識逾時，請稍後重試或縮小圖片。"
+        : (err?.message || "圖片辨識失敗");
+      setOcrStatus(`⚠️ ${msg}`, { error: true });
+      showToast(msg, "error");
+    } finally {
+      _ocrBusy = false;
+      if (controls.ocrPickBtn) controls.ocrPickBtn.disabled = false;
+      if (controls.ocrPasteBtn) controls.ocrPasteBtn.disabled = false;
+      if (controls.ocrFile) controls.ocrFile.value = "";
+    }
+  }
+
+  async function runCadastreBatchLookup() {
+    if (_batchRunning) return;
+    await initBatchCadastreDropdowns();
+    const city = getCityByCode(controls.batchCity?.value);
+    const town = city?.towns?.find(t => t.code === controls.batchTown?.value) || null;
+    const section = town?.sections?.find(s => s.code === controls.batchSection?.value) || null;
+    const tokens = updateBatchParsedCount();
+
+    if (!city || !town || !section) {
+      showToast("請先選擇縣市、行政區與地段", "error");
+      return;
+    }
+    if (!tokens.length) {
+      showToast("請先上傳圖片辨識或輸入至少 1 筆地號", "error");
+      controls.batchParcels?.focus();
+      return;
+    }
+
+    let engine = controls.batchEngine?.value || "taiwan";
+    if (engine === "tainan" && city.code !== fixedCityCode) {
+      engine = "taiwan";
+      if (controls.batchEngine) controls.batchEngine.value = "taiwan";
+      showToast("外縣市已自動切換為「🇹🇼 全臺極速」引擎", "dup");
+    }
+
+    _batchRunning = true;
+    _batchAbort = false;
+    if (controls.batchRunBtn) controls.batchRunBtn.disabled = true;
+    if (controls.batchStopBtn) controls.batchStopBtn.hidden = false;
+    setBatchSummary("");
+    setBatchProgress(0, `準備查詢 0 / ${tokens.length} 筆…`, true);
+
+    const addedList = [];
+    const skippedList = [];
+    const failedList = [];
+    const addedIds = new Set();
+    let done = 0;
+    let dirtySave = false;
+    const concurrency = engine === "taiwan" ? 3 : 2;
+    let cursor = 0;
+
+    async function worker() {
+      while (!_batchAbort) {
+        const i = cursor++;
+        if (i >= tokens.length) return;
+        const tok = tokens[i];
+        const pNo8 = parcelNo8(tok);
+        if (!pNo8) {
+          failedList.push(tok);
+          done++;
+          setBatchProgress(Math.round((done / tokens.length) * 100), `查詢中 ${done} / ${tokens.length}（已加入 ${addedList.length}）`);
+          continue;
+        }
+        const exists = cadastreBookmarks.some(b =>
+          (b.cityCode || fixedCityCode) === city.code &&
+          b.townCode === town.code &&
+          b.section === section.code &&
+          b.number === pNo8
+        );
+        if (exists) {
+          skippedList.push(formatParcelShort(tok));
+          done++;
+          setBatchProgress(Math.round((done / tokens.length) * 100), `查詢中 ${done} / ${tokens.length}（已加入 ${addedList.length}，略過 ${skippedList.length}）`);
+          continue;
+        }
+
+        try {
+          let payload = null;
+          if (engine === "taiwan") {
+            payload = await requestParcelTaiwan({
+              city: city.code,
+              office: section.office || "",
+              sect: section.code,
+              number: pNo8,
+            });
+          } else {
+            payload = await requestParcel({
+              city: city.code,
+              cityName: city.name,
+              town: town.name,
+              townCode: town.code,
+              section: section.code,
+              sectionCode: section.code,
+              sectionName: section.name,
+              number: pNo8,
+            });
+          }
+          const res = addCadastreBookmark(city, town, section, pNo8, payload, { silent: true, deferRender: true });
+          if (res === "added") {
+            addedList.push(formatParcelShort(tok));
+            const last = cadastreBookmarks[cadastreBookmarks.length - 1];
+            if (last?.id) addedIds.add(last.id);
+            dirtySave = true;
+            if (addedList.length % 5 === 0) {
+              saveCadastreBookmarks();
+              renderCadastreBookmarks();
+              dirtySave = false;
+            }
+          } else if (res === "exists") {
+            skippedList.push(formatParcelShort(tok));
+          } else {
+            failedList.push(formatParcelShort(tok));
+          }
+        } catch {
+          failedList.push(formatParcelShort(tok));
+        }
+        done++;
+        setBatchProgress(Math.round((done / tokens.length) * 100), `查詢中 ${done} / ${tokens.length}（已加入 ${addedList.length}，查無 ${failedList.length}）`);
+      }
+    }
+
+    const workers = [];
+    for (let w = 0; w < Math.min(concurrency, tokens.length); w++) workers.push(worker());
+    await Promise.all(workers);
+
+    if (dirtySave || addedList.length > 0) {
+      cadastreLayerMasterVisible = true;
+      saveCadastreBookmarks();
+      renderCadastreBookmarks();
+    }
+
+    const map = getMap();
+    if (map && window.L && addedIds.size > 0) {
+      const union = L.latLngBounds([]);
+      addedIds.forEach(id => {
+        const lyr = cadastreBookmarkLayers.get(id);
+        if (lyr && typeof lyr.getBounds === "function") {
+          try {
+            const b = lyr.getBounds();
+            if (b && b.isValid()) union.extend(b);
+          } catch {}
+        }
+      });
+      if (union.isValid()) map.fitBounds(union, { padding: [40, 40], maxZoom: 19 });
+    }
+
+    const stopTag = _batchAbort ? "（已手動中止）" : "";
+    const failedHtml = failedList.length
+      ? `<div style="margin-top:4px;font-size:11px;">查無／失敗：${escapeHtml(failedList.join(", "))}</div>`
+      : "";
+    setBatchSummary(
+      `<strong>${_batchAbort ? "⏹" : "✅"} 批次完成${stopTag}</strong>：新增收藏 <strong>${addedList.length}</strong> 筆` +
+      (skippedList.length ? `、已存在略過 <strong>${skippedList.length}</strong> 筆` : "") +
+      (failedList.length ? `、查無／失敗 <strong>${failedList.length}</strong> 筆` : "") +
+      failedHtml,
+      { warn: failedList.length > 0 || _batchAbort }
+    );
+    showToast(`批次完成：新增 ${addedList.length} 筆收藏${failedList.length ? `（${failedList.length} 筆查無）` : ""}`);
+
+    _batchRunning = false;
+    _batchAbort = false;
+    if (controls.batchRunBtn) controls.batchRunBtn.disabled = false;
+    if (controls.batchStopBtn) controls.batchStopBtn.hidden = true;
+    window.setTimeout(() => setBatchProgress(0, "", false), 1200);
+    if (addedList.length > 0 && window.matchMedia("(max-width: 768px)").matches) {
+      setPanelOpen(false);
+    }
+  }
+
+  function bindCadastreOcrBatchEvents() {
+    controls.ocrPickBtn?.addEventListener("click", () => controls.ocrFile?.click());
+    controls.ocrFile?.addEventListener("change", (e) => {
+      const file = e.target?.files?.[0];
+      if (file) recognizeCadastreImage(file);
+    });
+    controls.ocrPasteBtn?.addEventListener("click", async () => {
+      if (!navigator.clipboard || typeof navigator.clipboard.read !== "function") {
+        showToast("請直接按 Ctrl+V（或 Cmd+V）貼上截圖", "dup");
+        return;
+      }
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find(t => t.startsWith("image/"));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            recognizeCadastreImage(new File([blob], "clipboard.png", { type: imgType }));
+            return;
+          }
+        }
+        showToast("剪貼簿內目前沒有圖片，請先截圖後再試", "dup");
+      } catch {
+        showToast("請直接按 Ctrl+V 貼上截圖（瀏覽器未授權讀取剪貼簿）", "dup");
+      }
+    });
+    document.addEventListener("paste", (e) => {
+      if (!controls.panel?.classList.contains("is-open")) return;
+      const batchPane = document.querySelector(".v2-tab-pane[data-panel='cadastre'][data-pane='batch']");
+      if (!batchPane || batchPane.hidden) return;
+      const items = e.clipboardData?.items || [];
+      for (const item of items) {
+        if (item.type && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            recognizeCadastreImage(file);
+            return;
+          }
+        }
+      }
+    });
+    controls.batchCity?.addEventListener("change", () => {
+      const city = getCityByCode(controls.batchCity.value);
+      if (controls.batchSectionSearch) controls.batchSectionSearch.value = "";
+      populateBatchTowns(city);
+      if (city && city.code !== fixedCityCode && controls.batchEngine?.value === "tainan") {
+        controls.batchEngine.value = "taiwan";
+      }
+    });
+    controls.batchTown?.addEventListener("change", () => {
+      const city = getCityByCode(controls.batchCity?.value);
+      const town = city?.towns?.find(t => t.code === controls.batchTown.value) || null;
+      if (controls.batchSectionSearch) controls.batchSectionSearch.value = "";
+      populateBatchSections(town, "");
+    });
+    controls.batchSectionSearch?.addEventListener("input", () => {
+      const city = getCityByCode(controls.batchCity?.value);
+      const town = city?.towns?.find(t => t.code === controls.batchTown?.value) || null;
+      populateBatchSections(town, controls.batchSectionSearch.value);
+    });
+    controls.batchParcels?.addEventListener("input", updateBatchParsedCount);
+    controls.batchCleanBtn?.addEventListener("click", () => {
+      const list = expandCadastreParcelTokens(controls.batchParcels?.value || "");
+      if (controls.batchParcels) controls.batchParcels.value = list.join(", ");
+      updateBatchParsedCount();
+      showToast(list.length ? `已展開並去重整理為 ${list.length} 筆地號` : "無可整理的有效編號", list.length ? "ok" : "dup");
+    });
+    controls.batchRunBtn?.addEventListener("click", () => runCadastreBatchLookup());
+    controls.batchStopBtn?.addEventListener("click", () => {
+      _batchAbort = true;
+      showToast("正在中止批次查詢…", "dup");
+    });
   }
 
   function switchToSearchTab() {
