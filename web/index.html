@@ -11,11 +11,11 @@
     <link rel="apple-touch-icon" href="icon-192.png">
     <link rel="icon" type="image/png" href="icon-192.png">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous" />
-    <link rel="stylesheet" href="cadastre.css?v=2.8.74" />
-    <link rel="stylesheet" href="batch-meter.css?v=2.8.74" />
+    <link rel="stylesheet" href="cadastre.css?v=2.8.75" />
+    <link rel="stylesheet" href="batch-meter.css?v=2.8.75" />
     <script type="module" src="./src/utils/cdn.js"></script>
 
-    <link rel="stylesheet" href="./src/styles/main.css?v=2.8.74" />
+    <link rel="stylesheet" href="./src/styles/main.css?v=2.8.75" />
   </head>
 
   <body>
@@ -238,7 +238,11 @@
             <button id="v2CadastreLoadViewportBtn" class="v2-cadastre-bbox-btn" type="button">🗺️ 載入目前視野地籍</button>
             <button id="v2CadastreClearAreaBtn" class="v2-cadastre-bbox-btn is-clear" type="button" hidden>✕ 清除</button>
           </div>
-          <p id="v2CadastreBboxHint" class="v2-cadastre-bbox-hint">放大至街道層級後點擊，1～2 秒載入畫面內臺南地籍線與地號；點任一地塊即可查看屬性或單筆收藏（外縣市請用全臺地籍單筆查詢）。</p>
+          <div id="v2CadastreAreaBatchRow" class="v2-cadastre-bbox-actions is-batch-row" hidden>
+            <button id="v2CadastreAreaBookmarkAllBtn" class="v2-cadastre-bbox-btn is-save-all" type="button">⭐ 收藏全部</button>
+            <button id="v2CadastreAreaMultiBtn" class="v2-cadastre-bbox-btn is-multi" type="button" aria-pressed="false">☑️ 連點多選</button>
+          </div>
+          <p id="v2CadastreBboxHint" class="v2-cadastre-bbox-hint">放大至街道層級後點擊，1～2 秒載入臺南地籍線與地號；可點單塊收藏、一鍵「收藏全部」（上限 200 筆）或開「連點多選」挑地塊。</p>
         </div>
         <form id="v2CadastreForm" class="v2-cadastre-form" novalidate>
           <div class="v2-cadastre-field">
@@ -360,6 +364,15 @@
         <p class="v2-cadastre-disclaimer">地籍圖資僅供參考，實際權利範圍與登記資料應以主管機關正式文件為準。</p>
       </div>
     </section>
+
+    <div id="v2CadastreMultiBar" class="v2-cadastre-multi-bar" role="region" aria-label="區域地籍連點多選工具列" hidden>
+      <div class="v2-cadastre-multi-info">☑️ 多選模式：已選 <strong id="v2CadastreMultiCount">0</strong> 筆<span class="v2-cadastre-multi-sub">（點地塊選取／取消）</span></div>
+      <div class="v2-cadastre-multi-btns">
+        <button id="v2CadastreMultiSaveBtn" class="v2-cadastre-multi-btn is-primary" type="button" disabled>⭐ 收藏所選 (0)</button>
+        <button id="v2CadastreMultiClearBtn" class="v2-cadastre-multi-btn" type="button" disabled>🧹 清選</button>
+        <button id="v2CadastreMultiExitBtn" class="v2-cadastre-multi-btn is-exit" type="button">✕ 結束</button>
+      </div>
+    </div>
 
     <section id="v2AddressPanel" class="v2-address-panel" aria-hidden="true" aria-label="門牌地址查詢">
       <div class="panel-drag-handle" aria-hidden="true"><span class="panel-drag-handle-bar"></span></div>
@@ -586,7 +599,7 @@
           <div id="batchMeterList" class="v2-batch-list"></div>
         </div>
 
-        <p class="v2-cadastre-disclaimer" style="margin-top:auto;padding-top:6px;">定位結果依公部門電子門牌與台電圖資反推，僅供工作查對與巡檢導航參考。 · <span style="font-weight:700;color:#0f766e;">v2.8.74</span></p>
+        <p class="v2-cadastre-disclaimer" style="margin-top:auto;padding-top:6px;">定位結果依公部門電子門牌與台電圖資反推，僅供工作查對與巡檢導航參考。 · <span style="font-weight:700;color:#0f766e;">v2.8.75</span></p>
       </div>
     </section>
 
@@ -961,16 +974,16 @@
     </section>
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
 
-        <script src="panel-mutex.js?v=2.8.74"></script>
-        <script type="module" src="./src/main.js?v=2.8.74"></script>
-    <script src="cadastre-config.js?v=2.8.74"></script>
+        <script src="panel-mutex.js?v=2.8.75"></script>
+        <script type="module" src="./src/main.js?v=2.8.75"></script>
+    <script src="cadastre-config.js?v=2.8.75"></script>
     <script src="src/utils/app-db.js"></script>
     <script src="src/utils/bookmark-db.js?v=2.6.3"></script>
-    <script src="cadastre.js?v=2.8.74"></script>
-    <script src="address-search.js?v=2.8.74"></script>
-    <script src="batch-meter.js?v=2.8.74"></script>
-    <script src="map-markers-hub.js?v=2.8.74"></script>
-    <script src="sync.js?v=2.8.74"></script>
+    <script src="cadastre.js?v=2.8.75"></script>
+    <script src="address-search.js?v=2.8.75"></script>
+    <script src="batch-meter.js?v=2.8.75"></script>
+    <script src="map-markers-hub.js?v=2.8.75"></script>
+    <script src="sync.js?v=2.8.75"></script>
     <script>
     /* 版本對帳：主程式 5 秒內沒開機（舊 JS 配新殼 / 載入失敗）就跳橫幅請重整，
        避免新介面點不動。慢網路有 5 秒寬限，不會誤報。 */

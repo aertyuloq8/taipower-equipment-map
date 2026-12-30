@@ -131,6 +131,14 @@
     bboxLoadBtn: document.getElementById("v2CadastreLoadViewportBtn"),
     bboxClearBtn: document.getElementById("v2CadastreClearAreaBtn"),
     bboxHint: document.getElementById("v2CadastreBboxHint"),
+    areaBatchRow: document.getElementById("v2CadastreAreaBatchRow"),
+    areaBookmarkAllBtn: document.getElementById("v2CadastreAreaBookmarkAllBtn"),
+    areaMultiBtn: document.getElementById("v2CadastreAreaMultiBtn"),
+    multiBar: document.getElementById("v2CadastreMultiBar"),
+    multiCount: document.getElementById("v2CadastreMultiCount"),
+    multiSaveBtn: document.getElementById("v2CadastreMultiSaveBtn"),
+    multiClearBtn: document.getElementById("v2CadastreMultiClearBtn"),
+    multiExitBtn: document.getElementById("v2CadastreMultiExitBtn"),
     ocrFile: document.getElementById("v2CadastreOcrFile"),
     ocrPickBtn: document.getElementById("v2CadastreOcrPickBtn"),
     ocrPasteBtn: document.getElementById("v2CadastreOcrPasteBtn"),
@@ -174,6 +182,9 @@
     areaLayer: null,
     areaLabelLayer: null,
     areaFeatures: [],
+    areaLayerByIdx: new Map(),
+    areaMultiSelect: false,
+    areaSelectedIdx: new Set(),
     areaBusy: false,
     requestSequence: 0,
   };
@@ -635,6 +646,99 @@
   const AREA_LABEL_MIN_ZOOM = 16;
   const AREA_LABEL_DENSE_COUNT = 350;
   const AREA_LABEL_DENSE_ZOOM = 17;
+  const AREA_BATCH_BOOKMARK_MAX = 200;
+  const AREA_STYLE_DEFAULT = { color: "#d946ef", weight: 1.8, fillColor: "#e879f9", fillOpacity: 0.06 };
+  const AREA_STYLE_HOVER = { color: "#f0abfc", weight: 2.8, fillColor: "#d946ef", fillOpacity: 0.22 };
+  const AREA_STYLE_SELECTED = { color: "#059669", weight: 3.2, fillColor: "#10b981", fillOpacity: 0.36 };
+
+  function applyAreaLayerStyle(idx, hovered = false) {
+    const layer = state.areaLayerByIdx.get(idx);
+    if (!layer) return;
+    const style = state.areaSelectedIdx.has(idx)
+      ? AREA_STYLE_SELECTED
+      : (hovered ? AREA_STYLE_HOVER : AREA_STYLE_DEFAULT);
+    try {
+      if (typeof layer.setStyle === "function") layer.setStyle(style);
+      else layer.eachLayer?.(l => typeof l.setStyle === "function" && l.setStyle(style));
+    } catch {}
+  }
+
+  function updateAreaMultiSelectUi() {
+    const total = state.areaFeatures.length;
+    const selCount = state.areaSelectedIdx.size;
+    if (controls.areaBatchRow) controls.areaBatchRow.hidden = total === 0;
+    if (controls.areaBookmarkAllBtn) {
+      controls.areaBookmarkAllBtn.textContent = total > 0 ? `⭐ 收藏全部 (${total})` : "⭐ 收藏全部";
+    }
+    if (controls.areaMultiBtn) {
+      controls.areaMultiBtn.classList.toggle("is-active", state.areaMultiSelect);
+      controls.areaMultiBtn.setAttribute("aria-pressed", String(state.areaMultiSelect));
+      controls.areaMultiBtn.textContent = state.areaMultiSelect ? `☑️ 結束多選 (${selCount})` : "☑️ 連點多選";
+    }
+    if (controls.multiBar) controls.multiBar.hidden = !state.areaMultiSelect;
+    if (controls.multiCount) controls.multiCount.textContent = String(selCount);
+    if (controls.multiSaveBtn) {
+      controls.multiSaveBtn.textContent = `⭐ 收藏所選 (${selCount})`;
+      controls.multiSaveBtn.disabled = selCount === 0;
+    }
+    if (controls.multiClearBtn) controls.multiClearBtn.disabled = selCount === 0;
+  }
+
+  function clearAreaSelected() {
+    const prev = [...state.areaSelectedIdx];
+    state.areaSelectedIdx.clear();
+    prev.forEach(idx => applyAreaLayerStyle(idx, false));
+    updateAreaMultiSelectUi();
+  }
+
+  function setAreaMultiSelect(enabled, { silent = false } = {}) {
+    if (enabled) {
+      if (!state.areaFeatures.length) {
+        if (!silent) showToast("請先載入區域地籍後再開啟多選模式", "dup");
+        return;
+      }
+      state.areaMultiSelect = true;
+      getMap()?.closePopup();
+      setPanelOpen(false);
+      updateAreaMultiSelectUi();
+      if (!silent) showToast("已開啟連點多選模式：直接在地圖上點擊要收藏的地塊");
+      return;
+    }
+    const prev = [...state.areaSelectedIdx];
+    state.areaSelectedIdx.clear();
+    state.areaMultiSelect = false;
+    prev.forEach(idx => applyAreaLayerStyle(idx, false));
+    updateAreaMultiSelectUi();
+    if (!silent) showToast("已結束多選模式", "dup");
+  }
+
+  function bookmarkAreaFeatures(featuresList) {
+    const tainanCity = getTainanCity() || { code: fixedCityCode, name: "臺南市" };
+    let added = 0;
+    let exists = 0;
+    let skipped = 0;
+    for (const feature of featuresList) {
+      if (!feature) { skipped += 1; continue; }
+      const townName = featureProperty(feature, ["town", "TNAME"]) || "";
+      const sectionCode = featureProperty(feature, ["section", "SECT", "AA48"]) || "";
+      const sectionName = featureProperty(feature, ["sectionName", "SECNAME", "KCNT"]) || sectionCode;
+      const pNo8 = featureProperty(feature, ["parcelNo8", "LANDNO8", "AA49"]) || parcelNo8(featureProperty(feature, ["parcelNumber", "LAND_NO"]));
+      if (!townName || !sectionCode || !pNo8) { skipped += 1; continue; }
+      const matchedTown = tainanCity.towns?.find(t => t.name === townName) || { code: townName, name: townName };
+      const matchedSection = matchedTown.sections?.find(s => s.code === sectionCode || s.name === sectionName) || { code: sectionCode, name: sectionName };
+      const singlePayload = { geojson: { type: "FeatureCollection", features: [feature] } };
+      const res = addCadastreBookmark(tainanCity, matchedTown, matchedSection, pNo8, singlePayload, { silent: true, deferRender: true });
+      if (res === "added") added += 1;
+      else if (res === "exists") exists += 1;
+      else skipped += 1;
+    }
+    if (added > 0) {
+      cadastreLayerMasterVisible = true;
+      saveCadastreBookmarks();
+      renderCadastreBookmarks();
+    }
+    return { added, exists, skipped };
+  }
 
   function bboxApiUrl() {
     return String(window.CADASTRE_TAINAN_BBOX_API_URL || "https://taipower-taiwan-map.vercel.app/api/tainan-bbox").trim();
@@ -671,11 +775,15 @@
     state.areaLayer = null;
     state.areaLabelLayer = null;
     state.areaFeatures = [];
+    state.areaLayerByIdx.clear();
+    state.areaSelectedIdx.clear();
+    state.areaMultiSelect = false;
     if (controls.bboxBadge) {
       controls.bboxBadge.hidden = true;
       controls.bboxBadge.textContent = "0 筆";
     }
     if (controls.bboxClearBtn) controls.bboxClearBtn.hidden = true;
+    updateAreaMultiSelectUi();
     window.__notifyMapMarkersChanged?.();
     if (!silent) showToast("已清除區域整片地籍圖層（已收藏地籍不受影響）");
   }
@@ -708,23 +816,40 @@
     state.areaFeatures = features;
     cadastreLayerMasterVisible = true;
 
-    const defaultStyle = { color: "#d946ef", weight: 1.8, fillColor: "#e879f9", fillOpacity: 0.06 };
-    const hoverStyle = { color: "#f0abfc", weight: 2.8, fillColor: "#d946ef", fillOpacity: 0.22 };
-
     const areaGroup = L.featureGroup();
     const labelGroup = L.layerGroup();
 
     features.forEach((feature, idx) => {
       const layer = L.geoJSON(feature, {
         pane: paneName,
-        style: () => defaultStyle,
+        style: () => AREA_STYLE_DEFAULT,
         onEachFeature: (feat, lyr) => {
           lyr.bindPopup(() => areaParcelPopupHtml(feat, idx));
-          lyr.on("mouseover", () => { try { lyr.setStyle(hoverStyle); } catch {} });
-          lyr.on("mouseout", () => { try { lyr.setStyle(defaultStyle); } catch {} });
+          lyr.on("mouseover", () => applyAreaLayerStyle(idx, true));
+          lyr.on("mouseout", () => applyAreaLayerStyle(idx, false));
+          lyr.on("popupopen", () => {
+            if (state.areaMultiSelect) lyr.closePopup();
+          });
+          lyr.on("click", (ev) => {
+            if (!state.areaMultiSelect) return;
+            if (ev && window.L?.DomEvent?.stopPropagation) L.DomEvent.stopPropagation(ev);
+            getMap()?.closePopup();
+            if (state.areaSelectedIdx.has(idx)) {
+              state.areaSelectedIdx.delete(idx);
+            } else {
+              if (state.areaSelectedIdx.size >= AREA_BATCH_BOOKMARK_MAX) {
+                showToast(`單次多選上限為 ${AREA_BATCH_BOOKMARK_MAX} 筆，請先收藏已選地塊`, "dup");
+                return;
+              }
+              state.areaSelectedIdx.add(idx);
+            }
+            applyAreaLayerStyle(idx, false);
+            updateAreaMultiSelectUi();
+          });
         },
       });
       layer.addTo(areaGroup);
+      state.areaLayerByIdx.set(idx, layer);
 
       const pNo8 = featureProperty(feature, ["parcelNo8", "LANDNO8", "AA49"]);
       const labelText = featureProperty(feature, ["parcelNumber", "LAND_NO"]) || (pNo8 ? formatParcel(pNo8) : "");
@@ -756,6 +881,7 @@
       controls.bboxBadge.hidden = false;
     }
     if (controls.bboxClearBtn) controls.bboxClearBtn.hidden = false;
+    updateAreaMultiSelectUi();
     window.__notifyMapMarkersChanged?.();
     return features.length;
   }
@@ -2043,6 +2169,47 @@
     });
     controls.bboxLoadBtn?.addEventListener("click", () => loadViewportTainanCadastre());
     controls.bboxClearBtn?.addEventListener("click", () => clearAreaOverlay());
+    controls.areaBookmarkAllBtn?.addEventListener("click", () => {
+      const total = state.areaFeatures.length;
+      if (!total) return;
+      if (total > AREA_BATCH_BOOKMARK_MAX) {
+        const msg = `目前載入 ${total} 筆（超過全部收藏上限 ${AREA_BATCH_BOOKMARK_MAX} 筆），請放大縮小範圍，或改用「☑️ 連點多選」挑選地塊。`;
+        setStatus(msg, { error: true });
+        showToast(msg, "dup");
+        return;
+      }
+      const doSaveAll = () => {
+        const { added, exists } = bookmarkAreaFeatures(state.areaFeatures);
+        if (state.areaMultiSelect) setAreaMultiSelect(false, { silent: true });
+        const summary = added > 0
+          ? `⭐ 已新增收藏 ${added} 筆${exists ? `（略過已存在 ${exists} 筆）` : ""}`
+          : `此 ${total} 筆地號皆已在收藏清單中`;
+        setStatus(summary);
+        showToast(summary, added > 0 ? "ok" : "dup");
+      };
+      if (window.GlobalModal?.confirm) {
+        window.GlobalModal.confirm(
+          `確定將目前載入的 <strong>${total} 筆</strong>臺南地籍全部加入收藏？（已收藏過的地號將自動略過）`,
+          () => doSaveAll()
+        );
+      } else if (window.confirm(`確定將目前載入的 ${total} 筆臺南地籍全部加入收藏？`)) {
+        doSaveAll();
+      }
+    });
+    controls.areaMultiBtn?.addEventListener("click", () => setAreaMultiSelect(!state.areaMultiSelect));
+    controls.multiSaveBtn?.addEventListener("click", () => {
+      const selected = [...state.areaSelectedIdx].map(idx => state.areaFeatures[idx]).filter(Boolean);
+      if (!selected.length) return;
+      const { added, exists } = bookmarkAreaFeatures(selected);
+      setAreaMultiSelect(false, { silent: true });
+      const summary = added > 0
+        ? `⭐ 已新增收藏 ${added} 筆${exists ? `（略過已存在 ${exists} 筆）` : ""}`
+        : `所選 ${selected.length} 筆地號皆已在收藏清單中`;
+      setStatus(summary);
+      showToast(summary, added > 0 ? "ok" : "dup");
+    });
+    controls.multiClearBtn?.addEventListener("click", () => clearAreaSelected());
+    controls.multiExitBtn?.addEventListener("click", () => setAreaMultiSelect(false));
     bindCadastreOcrBatchEvents();
     document.addEventListener("click", (e) => {
       if (!controls.panel?.classList.contains("is-open")) return;
@@ -2132,6 +2299,7 @@
     document.addEventListener("keydown", event => {
       if (event.key === "Escape") {
         setMatchesOpen(false);
+        if (state.areaMultiSelect) setAreaMultiSelect(false);
         if (controls.panel?.classList.contains("is-open")) setPanelOpen(false);
       }
     });

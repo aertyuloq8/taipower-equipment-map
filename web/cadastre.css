@@ -1243,6 +1243,125 @@
   border-color: #d946ef;
   padding: 6px 10px;
 }
+.v2-cadastre-bbox-actions.is-batch-row {
+  display: flex;
+  gap: 6px;
+}
+.v2-cadastre-bbox-actions.is-batch-row[hidden] {
+  display: none !important;
+}
+.v2-cadastre-bbox-btn.is-save-all {
+  flex: 1 1 54%;
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #f59e0b;
+}
+.v2-cadastre-bbox-btn.is-multi {
+  flex: 1 1 46%;
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #10b981;
+}
+.v2-cadastre-bbox-btn.is-multi.is-active {
+  background: #059669;
+  color: #fff;
+  border-color: #047857;
+}
+.v2-cadastre-multi-bar {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1050;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1.5px solid #10b981;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 140px);
+  backdrop-filter: blur(6px);
+}
+.v2-cadastre-multi-bar[hidden] {
+  display: none !important;
+}
+.v2-cadastre-multi-info {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #065f46;
+  white-space: nowrap;
+}
+.v2-cadastre-multi-info strong {
+  color: #047857;
+  font-size: 13.5px;
+  font-weight: 900;
+}
+.v2-cadastre-multi-sub {
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+}
+.v2-cadastre-multi-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.v2-cadastre-multi-btn {
+  min-height: 34px;
+  padding: 5px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.v2-cadastre-multi-btn.is-primary {
+  background: #059669;
+  color: #fff;
+  border-color: #047857;
+}
+.v2-cadastre-multi-btn.is-exit {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fca5a5;
+}
+.v2-cadastre-multi-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+@media (max-width: 768px) {
+  .v2-cadastre-multi-bar {
+    left: 10px;
+    right: 64px;
+    bottom: 14px;
+    transform: none;
+    max-width: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .v2-cadastre-multi-btns {
+    display: flex;
+    gap: 5px;
+  }
+  .v2-cadastre-multi-btn.is-primary {
+    flex: 1 1 auto;
+  }
+  .v2-cadastre-multi-btn {
+    padding: 5px 8px;
+  }
+}
+@media (max-width: 420px) {
+  .v2-cadastre-multi-sub {
+    display: none;
+  }
+}
 @media (hover: hover) and (pointer: fine) {
   .v2-cadastre-bbox-btn:not(:disabled):hover {
     filter: brightness(1.06);
