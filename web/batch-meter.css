@@ -1063,6 +1063,114 @@
   flex-direction: column;
   gap: 12px;
 }
+.v2-filter-mode-box {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.v2-filter-mode-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #92400e;
+}
+.v2-filter-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.v2-filter-mode-btn {
+  min-height: 36px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #fcd34d;
+  background: #fff;
+  color: #78350f;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.v2-filter-mode-btn.is-active {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #fff;
+  box-shadow: 0 1px 3px rgba(15, 118, 110, 0.25);
+}
+.v2-filter-mode-btn[data-filter-mode="highlight"].is-active {
+  background: #d97706;
+  border-color: #b45309;
+  color: #fff;
+  box-shadow: 0 1px 4px rgba(217, 119, 6, 0.32);
+}
+.v2-filter-mode-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #92400e;
+}
+.v2-filter-year-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  background: #fff;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+}
+.v2-filter-year-label {
+  font-size: 11px;
+  font-weight: 800;
+  color: #475569;
+  margin-right: 2px;
+  white-space: nowrap;
+}
+.v2-filter-year-pill {
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s ease;
+}
+.v2-filter-year-pill.is-active {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #fff;
+}
+.v2-filter-year-pill.is-partial {
+  background: #ccfbf1;
+  border-color: #14b8a6;
+  color: #0f766e;
+}
+.v2-filter-active-mode-btn {
+  border: 1px solid #0f766e;
+  background: #fff;
+  color: #0f766e;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.v2-filter-active-mode-btn.is-highlight {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+}
 .v2-filter-group {
   background: #f8fafc;
   border: 1px solid #e2e8f0;
@@ -1396,6 +1504,47 @@
 }
 .batch-marker-pin.is-all-done .batch-marker-pin-main {
   text-decoration: line-through;
+}
+
+/* 篩選「✨ 高亮顯示全部」模式：符合條件放大＋金黃/橘紅呼吸發光環，不符合條件淡化保留 */
+@keyframes batch-filter-pulse {
+  0%, 100% {
+    box-shadow:
+      0 0 0 3px #facc15,
+      0 0 0 6px rgba(249, 115, 22, 0.55),
+      0 4px 12px rgba(0, 0, 0, 0.45);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px #fde047,
+      0 0 0 10px rgba(249, 115, 22, 0.22),
+      0 4px 14px rgba(0, 0, 0, 0.5);
+  }
+}
+.batch-marker-pin.is-filter-highlight {
+  transform: scale(1.28);
+  border: 2.5px solid #fef08a !important;
+  animation: batch-filter-pulse 1.8s ease-in-out infinite;
+  z-index: 10;
+}
+.batch-marker-pin.is-filter-dim {
+  transform: scale(0.84);
+  opacity: 0.44;
+  filter: saturate(0.55);
+}
+.leaflet-tooltip.batch-meter-map-tooltip.is-filter-highlight {
+  opacity: 1 !important;
+  z-index: 900 !important;
+}
+.leaflet-tooltip.batch-meter-map-tooltip.is-filter-highlight .batch-map-label {
+  border: 2px solid #f59e0b !important;
+  box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.45), 0 3px 10px rgba(0, 0, 0, 0.35) !important;
+  font-weight: 800;
+}
+.leaflet-tooltip.batch-meter-map-tooltip.is-filter-dim {
+  opacity: 0.38 !important;
+  filter: saturate(0.45);
+  z-index: 400 !important;
 }
 
 /* 地圖地址標籤已跑樣式 (顯示全部時) */

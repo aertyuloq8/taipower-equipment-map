@@ -2318,6 +2318,7 @@
     showLabels: _initialBatchLabelMode !== "hidden", // 是否顯示批次定位標記（全隱藏模式為 false）
     bgLabelsHidden: true,   // 是否已隱藏底圖設備標籤
     activeFilters: {},      // 當前多條件篩選狀態: { [colKey]: Set([selectedValues]) }
+    filterDisplayMode: "hide", // 篩選地圖顯示模式: "hide"(只看符合) | "highlight"(高亮顯示全部)
     hideInspected: true,    // 是否隱藏已跑/已巡檢點位 (符合現場巡檢跑過隱藏之直覺體驗)
     patrolStatusFilter: "all", // 巡檢進度篩選: "all" | "pending" | "done" (可與 photoStatusFilter 疊加，支援「已跑＋未拍」)
     photoStatusFilter: "all", // 拍照狀態快速篩選: "all" | "no_photo" | "has_photo" | "today_photo" | "not_found"
@@ -2483,6 +2484,7 @@
     filterVisibleCount: null,
     filterTotalCount: null,
     filterResetQuickBtn: null,
+    filterModeQuickBtn: null,
     filterDrawer: null,
     filterBackdrop: null,
     filterCloseBtn: null,
@@ -2543,6 +2545,7 @@
     controls.filterVisibleCount = document.getElementById("batchFilterVisibleCount");
     controls.filterTotalCount = document.getElementById("batchFilterTotalCount");
     controls.filterResetQuickBtn = document.getElementById("batchFilterResetQuickBtn");
+    controls.filterModeQuickBtn = document.getElementById("batchFilterModeQuickBtn");
 
     controls.filterDrawer = document.getElementById("batchFilterDrawer");
     controls.filterBackdrop = document.getElementById("batchFilterBackdrop");
@@ -2980,10 +2983,15 @@
 
   let _pendingFlyPopupSeq = 0;
 
+  function hasActiveConditionFilter() {
+    return Boolean(state.records && state.records.some(r => r.filteredOut));
+  }
+
   function shouldHideMarkerGroup(marker) {
     const group = marker?._batchClusterGroup;
     if (!group || !group.length) return false;
-    const activeGroup = group.filter(item => !item.r.filteredOut);
+    const keepAllOnMap = state.filterDisplayMode === "highlight" && hasActiveConditionFilter();
+    const activeGroup = keepAllOnMap ? group : group.filter(item => !item.r.filteredOut);
     if (!activeGroup.length) return true;
     const hasOpenPopup = Boolean(marker.isPopupOpen && marker.isPopupOpen());
     const hasEditingHold = activeGroup.some(item => item.r._keepVisibleWhileEditing);
@@ -3109,6 +3117,32 @@
     }
   }
 
+  // 篩選「✨ 高亮顯示全部」視覺分層：符合條件放大發光置頂，不符合條件半透明淡化置底
+  function applyBatchMarkerFilterVisual(marker, filterVisual, force = false) {
+    if (!marker) return;
+    const isHl = filterVisual === "highlight";
+    const isDim = filterVisual === "dim";
+    if (force || marker._batchFilterVisual !== filterVisual) {
+      const pin = marker.getElement()?.querySelector(".batch-marker-pin");
+      if (pin) {
+        pin.classList.toggle("is-filter-highlight", isHl);
+        pin.classList.toggle("is-filter-dim", isDim);
+        marker._batchFilterVisual = filterVisual;
+      }
+      const nextZ = isHl ? 1000 : (isDim ? -200 : 0);
+      if (marker._batchFilterZOffset !== nextZ && typeof marker.setZIndexOffset === "function") {
+        marker.setZIndexOffset(nextZ);
+        marker._batchFilterZOffset = nextZ;
+      }
+    }
+    const tooltipEl = marker.getTooltip?.()?.getElement?.();
+    if (tooltipEl && (force || marker._batchTooltipFilterVisual !== filterVisual)) {
+      tooltipEl.classList.toggle("is-filter-highlight", isHl);
+      tooltipEl.classList.toggle("is-filter-dim", isDim);
+      marker._batchTooltipFilterVisual = filterVisual;
+    }
+  }
+
   function updateBatchViewportCulling() {
     updateBatchLabelFabVisibility();
     const map = getMap();
@@ -3170,6 +3204,7 @@
     }
 
     // 第 2 輪：集中寫入 DOM
+    const highlightModeOn = state.filterDisplayMode === "highlight" && hasActiveConditionFilter();
     hideList.forEach(marker => {
       if (state.layerGroup.hasLayer(marker)) {
         state.layerGroup.removeLayer(marker);
@@ -3186,6 +3221,10 @@
       syncBatchMarkerTooltip(marker);
       // 更新巡檢已跑外觀樣式 (Pin 與 Tooltip 同步呈現半透明已跑樣式；僅狀態變化或新掛載時寫入)
       applyBatchMarkerDoneClass(marker, isClusterAllDone, justAdded);
+      const filterVisual = !highlightModeOn
+        ? "none"
+        : ((group && group.some(item => !item.r.filteredOut)) ? "highlight" : "dim");
+      applyBatchMarkerFilterVisual(marker, filterVisual, justAdded);
     });
 
     const inViewCount = showList.length;
@@ -3584,6 +3623,11 @@
     if (controls.filterActiveBar) {
       controls.filterActiveBar.style.display = isFiltering ? "flex" : "none";
     }
+    if (controls.filterModeQuickBtn) {
+      const isHl = state.filterDisplayMode === "highlight";
+      controls.filterModeQuickBtn.textContent = isHl ? "✨ 高亮全部" : "🙈 只看符合";
+      controls.filterModeQuickBtn.classList.toggle("is-highlight", isHl);
+    }
     if (controls.filterVisibleCount) controls.filterVisibleCount.textContent = visibleCount;
     if (controls.filterTotalCount) controls.filterTotalCount.textContent = total;
 
@@ -3595,6 +3639,37 @@
 
   // 開啟手機抽屜式多條件篩選器
   let drawerFilters = {};
+  let drawerFilterMode = "hide";
+
+  // 智慧偵測 YYYY/MM 或 YYY/MM 類欄位（如「檢定期限」）並彙整年度快選；沒有則回傳 []（零副作用）
+  function extractYearGroups(dim) {
+    if (!dim || !Array.isArray(dim.values)) return [];
+    const byYear = new Map();
+    let matchedCount = 0;
+    dim.values.forEach(v => {
+      const m = String(v.val || "").trim().match(/^(\d{2,3})[\/\-](\d{1,2})$/);
+      if (!m) return;
+      matchedCount += 1;
+      const year = m[1];
+      if (!byYear.has(year)) byYear.set(year, { year, vals: [], count: 0 });
+      const g = byYear.get(year);
+      g.vals.push(v.val);
+      g.count += Number(v.count || 0);
+    });
+    if (matchedCount < 3 || byYear.size < 2) return [];
+    return Array.from(byYear.values()).sort((a, b) => Number(a.year) - Number(b.year));
+  }
+
+  function syncYearPillsInGroup(groupEl, yearGroups, selectedSet) {
+    if (!groupEl || !yearGroups.length) return;
+    yearGroups.forEach(g => {
+      const pill = groupEl.querySelector(`.v2-filter-year-pill[data-year="${g.year}"]`);
+      if (!pill) return;
+      const hit = g.vals.filter(val => selectedSet.has(val)).length;
+      pill.classList.toggle("is-active", hit === g.vals.length && hit > 0);
+      pill.classList.toggle("is-partial", hit > 0 && hit < g.vals.length);
+    });
+  }
 
   function openFilterDrawer() {
     if (!controls.filterDrawer || !controls.filterBody) return;
@@ -3607,6 +3682,7 @@
 
     // 複製或初始化篩選暫存
     drawerFilters = {};
+    drawerFilterMode = state.filterDisplayMode || "hide";
     dims.forEach(dim => {
       if (state.activeFilters[dim.key] && state.activeFilters[dim.key] instanceof Set) {
         drawerFilters[dim.key] = new Set(state.activeFilters[dim.key]);
@@ -3634,6 +3710,21 @@
   function renderFilterDrawerBody(dims, singletons = []) {
     if (!controls.filterBody) return;
 
+    const modeHint = drawerFilterMode === "highlight"
+      ? "地圖保留全部圖標（符合條件放大發光置頂，鄰近點半透明淡化仍可點擊）；左側清單只顯示符合項目。"
+      : "地圖與清單皆只顯示符合條件的項目，隱藏不符合點位。";
+
+    const modeHtml = dims.length > 0 ? `
+      <div class="v2-filter-mode-box">
+        <div class="v2-filter-mode-title">🎯 地圖顯示方式</div>
+        <div class="v2-filter-mode-tabs">
+          <button type="button" class="v2-filter-mode-btn ${drawerFilterMode === "hide" ? "is-active" : ""}" data-filter-mode="hide">🙈 只看符合</button>
+          <button type="button" class="v2-filter-mode-btn ${drawerFilterMode === "highlight" ? "is-active" : ""}" data-filter-mode="highlight">✨ 高亮顯示全部</button>
+        </div>
+        <p class="v2-filter-mode-hint" id="batchFilterModeHint">${escapeHtml(modeHint)}</p>
+      </div>
+    ` : "";
+
     const commonHtml = singletons.length > 0 ? `
       <div class="v2-filter-common-box">
         <div class="v2-filter-common-title">📌 本批共通欄位（全部一致，無需篩選）</div>
@@ -3643,8 +3734,22 @@
       </div>
     ` : "";
 
+    const yearGroupsByKey = new Map();
     const dimsHtml = dims.map(dim => {
       const selectedSet = drawerFilters[dim.key] || new Set();
+      const yearGroups = extractYearGroups(dim);
+      if (yearGroups.length >= 2) yearGroupsByKey.set(dim.key, yearGroups);
+
+      const yearBarHtml = yearGroups.length >= 2 ? `
+        <div class="v2-filter-year-bar">
+          <span class="v2-filter-year-label">📅 年度快選：</span>
+          ${yearGroups.map(g => {
+            const hit = g.vals.filter(val => selectedSet.has(val)).length;
+            const cls = hit === g.vals.length && hit > 0 ? "is-active" : (hit > 0 ? "is-partial" : "");
+            return `<button type="button" class="v2-filter-year-pill ${cls}" data-dim-key="${escapeHtml(dim.key)}" data-year="${escapeHtml(g.year)}">${escapeHtml(g.year)}年 (${g.count})</button>`;
+          }).join("")}
+        </div>
+      ` : "";
 
       const chipsHtml = dim.values.map(v => {
         const isChecked = selectedSet.has(v.val);
@@ -3667,6 +3772,7 @@
               <button type="button" class="v2-filter-action-link" data-dim-action="none" data-dim-key="${escapeHtml(dim.key)}">全消</button>
             </div>
           </div>
+          ${yearBarHtml}
           <div class="v2-filter-chips">
             ${chipsHtml}
           </div>
@@ -3678,7 +3784,46 @@
       ? `<div class="v2-filter-common-empty">目前各欄位均為單一共通值；若清單包含 2 種以上不同值（例如多個日序或抄表員）即會自動顯示於此處供勾選篩選。</div>`
       : "";
 
-    controls.filterBody.innerHTML = commonHtml + dimsHtml + emptyDimsHint;
+    controls.filterBody.innerHTML = modeHtml + commonHtml + dimsHtml + emptyDimsHint;
+
+    // 綁定顯示模式切換
+    controls.filterBody.querySelectorAll(".v2-filter-mode-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        drawerFilterMode = btn.dataset.filterMode === "highlight" ? "highlight" : "hide";
+        controls.filterBody.querySelectorAll(".v2-filter-mode-btn").forEach(b => {
+          b.classList.toggle("is-active", b.dataset.filterMode === drawerFilterMode);
+        });
+        const hintEl = controls.filterBody.querySelector("#batchFilterModeHint");
+        if (hintEl) {
+          hintEl.textContent = drawerFilterMode === "highlight"
+            ? "地圖保留全部圖標（符合條件放大發光置頂，鄰近點半透明淡化仍可點擊）；左側清單只顯示符合項目。"
+            : "地圖與清單皆只顯示符合條件的項目，隱藏不符合點位。";
+        }
+      });
+    });
+
+    // 綁定年度快選切換
+    controls.filterBody.querySelectorAll(".v2-filter-year-pill").forEach(pill => {
+      pill.addEventListener("click", () => {
+        const key = pill.dataset.dimKey;
+        const year = pill.dataset.year;
+        const yearGroups = yearGroupsByKey.get(key) || [];
+        const group = yearGroups.find(g => g.year === year);
+        const set = drawerFilters[key];
+        if (!group || !set) return;
+        const allSelected = group.vals.every(val => set.has(val));
+        group.vals.forEach(val => {
+          if (allSelected) set.delete(val);
+          else set.add(val);
+        });
+        const groupEl = controls.filterBody.querySelector(`.v2-filter-group[data-dim-group="${key}"]`);
+        groupEl?.querySelectorAll(".v2-filter-chip").forEach(chip => {
+          chip.classList.toggle("is-active", set.has(chip.dataset.val));
+        });
+        syncYearPillsInGroup(groupEl, yearGroups, set);
+        updateDrawerMatchCount();
+      });
+    });
 
     // 綁定 Chip 點擊切換
     controls.filterBody.querySelectorAll(".v2-filter-chip").forEach(chip => {
@@ -3695,6 +3840,8 @@
           set.add(val);
           chip.classList.add("is-active");
         }
+        const groupEl = controls.filterBody.querySelector(`.v2-filter-group[data-dim-group="${key}"]`);
+        syncYearPillsInGroup(groupEl, yearGroupsByKey.get(key) || [], set);
         updateDrawerMatchCount();
       });
     });
@@ -3717,6 +3864,7 @@
           set.clear();
           groupEl?.querySelectorAll(".v2-filter-chip").forEach(c => c.classList.remove("is-active"));
         }
+        syncYearPillsInGroup(groupEl, yearGroupsByKey.get(key) || [], set);
         updateDrawerMatchCount();
       });
     });
@@ -3731,6 +3879,7 @@
 
   function applyDrawerFilters() {
     state.activeFilters = {};
+    state.filterDisplayMode = drawerFilterMode === "highlight" ? "highlight" : "hide";
     const dims = getFilterableDimensions();
 
     dims.forEach(dim => {
@@ -3742,11 +3891,18 @@
 
     closeFilterDrawer();
     applyFilters();
-    showToast(`🌪️ 已套用條件篩選！符合 ${state.records.filter(r => !r.filteredOut).length} 筆`);
+    const matchedCount = state.records.filter(r => !r.filteredOut).length;
+    if (state.filterDisplayMode === "highlight" && matchedCount < state.records.length) {
+      showToast(`✨ 已套用高亮篩選！符合 ${matchedCount} 筆放大高亮，其餘鄰近點淡化保留`);
+    } else {
+      showToast(`🌪️ 已套用條件篩選！符合 ${matchedCount} 筆`);
+    }
   }
 
   function resetAllFilters() {
     state.activeFilters = {};
+    state.filterDisplayMode = "hide";
+    drawerFilterMode = "hide";
     if (controls.filterDrawer && !controls.filterDrawer.classList.contains("is-hidden")) {
       const dims = getFilterableDimensions();
       dims.forEach(dim => {
@@ -9965,6 +10121,15 @@
     controls.filterApplyBtn?.addEventListener("click", applyDrawerFilters);
     controls.filterResetAllBtn?.addEventListener("click", resetAllFilters);
     controls.filterResetQuickBtn?.addEventListener("click", resetAllFilters);
+    controls.filterModeQuickBtn?.addEventListener("click", () => {
+      state.filterDisplayMode = state.filterDisplayMode === "highlight" ? "hide" : "highlight";
+      applyFilters();
+      showToast(
+        state.filterDisplayMode === "highlight"
+          ? "✨ 已切換為「高亮顯示全部」：符合條件放大發光，鄰近點淡化保留"
+          : "🙈 已切換為「只看符合」：隱藏不符合條件的點位"
+      );
+    });
 
     // 標籤控制
     controls.toggleBgLabelsBtn?.addEventListener("click", toggleBackgroundPoleLabels);
