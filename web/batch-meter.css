@@ -1522,15 +1522,16 @@
   }
 }
 .batch-marker-pin.is-filter-highlight {
-  transform: scale(1.28);
+  transform: scale(1.30);
   border: 2.5px solid #fef08a !important;
   animation: batch-filter-pulse 1.8s ease-in-out infinite;
   z-index: 10;
 }
 .batch-marker-pin.is-filter-dim {
-  transform: scale(0.84);
-  opacity: 0.44;
-  filter: saturate(0.55);
+  transform: scale(0.92);
+  opacity: 0.78;
+  filter: saturate(0.85);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
 }
 .leaflet-tooltip.batch-meter-map-tooltip.is-filter-highlight {
   opacity: 1 !important;
@@ -1542,8 +1543,8 @@
   font-weight: 800;
 }
 .leaflet-tooltip.batch-meter-map-tooltip.is-filter-dim {
-  opacity: 0.38 !important;
-  filter: saturate(0.45);
+  opacity: 0.76 !important;
+  filter: saturate(0.85);
   z-index: 400 !important;
 }
 
