@@ -3147,6 +3147,292 @@
     }
   }
 
+  // --- 分批派工：地圖拉框／連點選取模式 (方案 B，保留原始序號) ---
+  let _dispatchSelectActive = false;
+  const _dispatchSelectedUids = new Set();
+  let _dispatchDrawMode = "box"; // "box" | "pan"
+  let _dispatchBoxRectLayer = null;
+  let _dispatchDragOrigin = null;
+  let _dispatchBarEl = null;
+  let _dispatchListenersBound = false;
+  let _suppressNextMarkerClickUntil = 0;
+
+  function isRecordSelectableOnMap(r) {
+    if (!r || !Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return false;
+    if (state.filterDisplayMode !== "highlight" && r.filteredOut) return false;
+    if (!matchesPatrolStatusFilter(r)) return false;
+    const pf = state.photoStatusFilter || "all";
+    if (pf === "has_photo" && (r._photoCount || 0) === 0) return false;
+    if (pf === "today_photo" && !r._hasTodayPhoto) return false;
+    if (pf === "not_found" && !r.notFound) return false;
+    if (pf === "no_photo" && ((r._photoCount || 0) > 0 || (state.patrolStatusFilter === "all" && state.hideInspected !== false && r.inspected))) return false;
+    if (state.patrolStatusFilter === "all" && state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing && !r._tempInspectPeek) return false;
+    return true;
+  }
+
+  function applyBatchMarkerDispatchVisual(marker, isSelected, force = false) {
+    if (!marker) return;
+    if (force || marker._batchDispatchSelected !== isSelected) {
+      const pin = marker.getElement()?.querySelector(".batch-marker-pin");
+      if (pin) {
+        pin.classList.toggle("is-dispatch-selected", isSelected);
+        marker._batchDispatchSelected = isSelected;
+      }
+      if (typeof marker.setZIndexOffset === "function") {
+        const baseZ = Number(marker._batchFilterZOffset) || 0;
+        const targetZ = isSelected ? 1200 : baseZ;
+        if (marker._batchEffectiveZOffset !== targetZ) {
+          marker.setZIndexOffset(targetZ);
+          marker._batchEffectiveZOffset = targetZ;
+        }
+      }
+    }
+    const tooltipEl = marker.getTooltip?.()?.getElement?.();
+    if (tooltipEl && (force || marker._batchTooltipDispatchSelected !== isSelected)) {
+      tooltipEl.classList.toggle("is-dispatch-selected", isSelected);
+      marker._batchTooltipDispatchSelected = isSelected;
+    }
+  }
+
+  function toggleDispatchMarkerGroup(marker) {
+    if (!_dispatchSelectActive || !marker) return;
+    const group = marker._batchClusterGroup || [];
+    const selectable = group.map(item => item.r).filter(isRecordSelectableOnMap);
+    if (!selectable.length) return;
+    const allSelected = selectable.every(r => _dispatchSelectedUids.has(r.uid));
+    if (allSelected) {
+      selectable.forEach(r => _dispatchSelectedUids.delete(r.uid));
+    } else {
+      selectable.forEach(r => _dispatchSelectedUids.add(r.uid));
+    }
+    syncDispatchBarUI();
+    updateBatchViewportCulling();
+  }
+
+  function ensureDispatchBarEl() {
+    if (_dispatchBarEl && document.body.contains(_dispatchBarEl)) return _dispatchBarEl;
+    const el = document.createElement("div");
+    el.id = "v2BatchDispatchBar";
+    el.className = "v2-batch-dispatch-bar";
+    el.hidden = true;
+    el.innerHTML = `
+      <div class="v2-batch-dispatch-info">
+        🟩 框選派工｜已選 <strong id="bmDispatchCount">0</strong> 只
+        <span class="v2-batch-dispatch-sub" id="bmDispatchHint">拖曳拉框累加，點圖標微調</span>
+      </div>
+      <div class="v2-batch-dispatch-btns">
+        <button type="button" class="v2-batch-dispatch-btn is-mode-active" id="bmDispatchBoxBtn" title="拖曳繪製矩形累加選取">▭ 拉框</button>
+        <button type="button" class="v2-batch-dispatch-btn" id="bmDispatchPanBtn" title="自由拖曳移動地圖">✋ 移動</button>
+        <button type="button" class="v2-batch-dispatch-btn" id="bmDispatchClearBtn" disabled title="清空目前已選取的電表">🧹 清選</button>
+        <button type="button" class="v2-batch-dispatch-btn is-primary" id="bmDispatchShareBtn" disabled title="以目前選取的電表開啟分享視窗">🔗 分享已選 (0)</button>
+        <button type="button" class="v2-batch-dispatch-btn" id="bmDispatchExitBtn" title="結束框選派工模式">✕ 結束</button>
+      </div>
+    `;
+    document.body.appendChild(el);
+
+    el.querySelector("#bmDispatchBoxBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setDispatchDrawMode("box");
+    });
+    el.querySelector("#bmDispatchPanBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setDispatchDrawMode("pan");
+    });
+    el.querySelector("#bmDispatchClearBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      _dispatchSelectedUids.clear();
+      syncDispatchBarUI();
+      updateBatchViewportCulling();
+      showToast("已清空框選電表");
+    });
+    el.querySelector("#bmDispatchShareBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (_dispatchSelectedUids.size === 0) return;
+      const picked = new Set(_dispatchSelectedUids);
+      exitBatchDispatchSelectMode({ clearSelection: true });
+      handleShareLinkClick({ preselectedUids: picked });
+    });
+    el.querySelector("#bmDispatchExitBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      exitBatchDispatchSelectMode({ clearSelection: true });
+    });
+
+    _dispatchBarEl = el;
+    return el;
+  }
+
+  function syncDispatchBarUI() {
+    const bar = ensureDispatchBarEl();
+    bar.hidden = !_dispatchSelectActive;
+    const count = _dispatchSelectedUids.size;
+    const countEl = bar.querySelector("#bmDispatchCount");
+    const clearBtn = bar.querySelector("#bmDispatchClearBtn");
+    const shareBtn = bar.querySelector("#bmDispatchShareBtn");
+    const boxBtn = bar.querySelector("#bmDispatchBoxBtn");
+    const panBtn = bar.querySelector("#bmDispatchPanBtn");
+    const hintEl = bar.querySelector("#bmDispatchHint");
+    if (countEl) countEl.textContent = String(count);
+    if (clearBtn) clearBtn.disabled = count === 0;
+    if (shareBtn) {
+      shareBtn.disabled = count === 0;
+      shareBtn.textContent = `🔗 分享已選 (${count})`;
+    }
+    if (boxBtn) boxBtn.classList.toggle("is-mode-active", _dispatchDrawMode === "box");
+    if (panBtn) panBtn.classList.toggle("is-mode-active", _dispatchDrawMode === "pan");
+    if (hintEl) {
+      hintEl.textContent = _dispatchDrawMode === "box"
+        ? "拖曳拉框累加，點圖標微調"
+        : "拖曳移動地圖，點圖標仍可加減";
+    }
+  }
+
+  function removeDispatchBoxRect() {
+    if (_dispatchBoxRectLayer) {
+      try {
+        const map = getMap();
+        if (map && map.hasLayer(_dispatchBoxRectLayer)) map.removeLayer(_dispatchBoxRectLayer);
+      } catch {}
+      _dispatchBoxRectLayer = null;
+    }
+    _dispatchDragOrigin = null;
+  }
+
+  function setDispatchDrawMode(mode) {
+    _dispatchDrawMode = mode === "pan" ? "pan" : "box";
+    removeDispatchBoxRect();
+    const map = getMap();
+    const container = map?.getContainer?.();
+    if (_dispatchSelectActive && _dispatchDrawMode === "box") {
+      try { map?.dragging?.disable?.(); } catch {}
+      container?.classList.add("is-batch-dispatch-box");
+    } else {
+      try { map?.dragging?.enable?.(); } catch {}
+      container?.classList.remove("is-batch-dispatch-box");
+    }
+    syncDispatchBarUI();
+  }
+
+  function bindDispatchMapListeners() {
+    if (_dispatchListenersBound) return;
+    const map = getMap();
+    const container = map?.getContainer?.();
+    if (!map || !container) return;
+    _dispatchListenersBound = true;
+
+    container.addEventListener("pointerdown", (e) => {
+      if (!_dispatchSelectActive || _dispatchDrawMode !== "box") return;
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      if (e.target.closest("#v2BatchDispatchBar, .leaflet-control, .map-locate-button, .marker-overlay-popover, .top-toolbar, .v2-cadastre-panel, .v2-batch-panel")) return;
+      const rect = container.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const latLng = map.containerPointToLatLng([x, y]);
+      _dispatchDragOrigin = { x, y, latLng, moved: false, pointerId: e.pointerId };
+    });
+
+    window.addEventListener("pointermove", (e) => {
+      if (!_dispatchSelectActive || _dispatchDrawMode !== "box" || !_dispatchDragOrigin) return;
+      if (e.pointerId !== _dispatchDragOrigin.pointerId) return;
+      const m = getMap();
+      const c = m?.getContainer?.();
+      if (!m || !c || !window.L) return;
+      const rect = c.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const dist = Math.hypot(x - _dispatchDragOrigin.x, y - _dispatchDragOrigin.y);
+      if (!_dispatchDragOrigin.moved && dist < 6) return;
+      _dispatchDragOrigin.moved = true;
+      const curLatLng = m.containerPointToLatLng([x, y]);
+      const bounds = L.latLngBounds(_dispatchDragOrigin.latLng, curLatLng);
+      if (!_dispatchBoxRectLayer) {
+        _dispatchBoxRectLayer = L.rectangle(bounds, {
+          color: "#059669",
+          weight: 2,
+          dashArray: "6,4",
+          fillColor: "#10b981",
+          fillOpacity: 0.16,
+          interactive: false
+        }).addTo(m);
+      } else {
+        _dispatchBoxRectLayer.setBounds(bounds);
+      }
+      e.preventDefault();
+    }, { passive: false });
+
+    const finishDrag = (e) => {
+      if (!_dispatchDragOrigin) return;
+      if (e.pointerId !== undefined && e.pointerId !== _dispatchDragOrigin.pointerId) return;
+      const origin = _dispatchDragOrigin;
+      const rectLayer = _dispatchBoxRectLayer;
+      _dispatchDragOrigin = null;
+      _dispatchBoxRectLayer = null;
+      if (!origin.moved || !rectLayer) return;
+
+      _suppressNextMarkerClickUntil = Date.now() + 140;
+      const bounds = rectLayer.getBounds();
+      try { getMap()?.removeLayer(rectLayer); } catch {}
+      let added = 0;
+      (state.records || []).forEach(r => {
+        if (!isRecordSelectableOnMap(r)) return;
+        if (bounds.contains([r.lat, r.lng]) && !_dispatchSelectedUids.has(r.uid)) {
+          _dispatchSelectedUids.add(r.uid);
+          added++;
+        }
+      });
+      syncDispatchBarUI();
+      updateBatchViewportCulling();
+      if (added > 0) {
+        showToast(`✅ 已框入 ${added} 只（累計已選 ${_dispatchSelectedUids.size} 只）`);
+      } else {
+        showToast("此範圍內沒有新增的可選電表", "dup");
+      }
+    };
+
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", () => removeDispatchBoxRect());
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && _dispatchSelectActive) {
+        exitBatchDispatchSelectMode({ clearSelection: true });
+      }
+    });
+  }
+
+  function enterBatchDispatchSelectMode(seedUids = null) {
+    if (state.isReadOnlyShare || !state.records || !state.records.length) return;
+    bindDispatchMapListeners();
+    _dispatchSelectActive = true;
+    _dispatchSelectedUids.clear();
+    if (seedUids instanceof Set) {
+      const validUids = new Set(state.records.filter(isRecordSelectableOnMap).map(r => r.uid));
+      seedUids.forEach(uid => { if (validUids.has(uid)) _dispatchSelectedUids.add(uid); });
+    }
+    getMap()?.closePopup?.();
+    if (typeof window.__closeAllPanelsExcept === "function") {
+      window.__closeAllPanelsExcept(null);
+    } else {
+      setPanelOpen(false);
+    }
+    setDispatchDrawMode("box");
+    updateBatchViewportCulling();
+    showToast("🟩 已進入框選派工：拖曳拉框累加電表，或點圖標加減微調");
+  }
+
+  function exitBatchDispatchSelectMode({ clearSelection = true } = {}) {
+    if (!_dispatchSelectActive && !_dispatchBoxRectLayer && (!_dispatchBarEl || _dispatchBarEl.hidden)) {
+      if (clearSelection) _dispatchSelectedUids.clear();
+      return;
+    }
+    _dispatchSelectActive = false;
+    removeDispatchBoxRect();
+    const map = getMap();
+    try { map?.dragging?.enable?.(); } catch {}
+    map?.getContainer?.()?.classList.remove("is-batch-dispatch-box");
+    if (clearSelection) _dispatchSelectedUids.clear();
+    if (_dispatchBarEl) _dispatchBarEl.hidden = true;
+    updateBatchViewportCulling();
+  }
+
   function updateBatchViewportCulling() {
     updateBatchLabelFabVisibility();
     const map = getMap();
@@ -3229,6 +3515,8 @@
         ? "none"
         : ((group && group.some(item => !item.r.filteredOut)) ? "highlight" : "dim");
       applyBatchMarkerFilterVisual(marker, filterVisual, justAdded);
+      const isDispatchSel = _dispatchSelectActive && Boolean(group && group.some(item => _dispatchSelectedUids.has(item.r.uid)));
+      applyBatchMarkerDispatchVisual(marker, isDispatchSel, justAdded);
     });
 
     const inViewCount = showList.length;
@@ -4728,6 +5016,19 @@
 
       const marker = L.marker([lat, lng], { icon });
       marker._batchClusterGroup = group; // 保存群組引用
+      marker.on("click", (ev) => {
+        if (!_dispatchSelectActive) return;
+        if (Date.now() < _suppressNextMarkerClickUntil) {
+          marker.closePopup();
+          return;
+        }
+        if (window.L?.DomEvent) L.DomEvent.stopPropagation(ev);
+        marker.closePopup();
+        toggleDispatchMarkerGroup(marker);
+      });
+      marker.on("popupopen", () => {
+        if (_dispatchSelectActive) marker.closePopup();
+      });
 
       // 2. 地圖醒目標籤 Tooltip (同座標整合顯示，延遲至實際需顯示時再綁定)
       marker._batchLabelHtml = buildBatchMarkerLabelHtml(group, dominantDistrict);
@@ -9847,6 +10148,7 @@
       return;
     }
     if (!state.records.length) return;
+    exitBatchDispatchSelectMode({ clearSelection: true });
     if (state.layerGroup) state.layerGroup.clearLayers();
     state.records = [];
     _expandedBatchCardUids.clear();
@@ -11120,8 +11422,62 @@
     };
   }
 
-  // 點擊「分享連結」時：先命名派工任務與決定是否重置為待跑，再上傳至 Google 雲端（可隨時作廢）
-  async function handleShareLinkClick() {
+  function toCleanShareRecordList(records) {
+    return (records || []).map(r => ({
+      seqNo: r.seqNo,
+      uid: r.uid,
+      inspected: Boolean(r.inspected),
+      notFound: r.inspected ? false : Boolean(r.notFound),
+      notFoundNote: (r.notFound && !r.inspected) ? String(r.notFoundNote || "").trim().slice(0, 60) : "",
+      custNo: r.custNo || "",
+      addr: r.addr || "",
+      pole: r.pole || "",
+      code: r.code || "",
+      meterNo: r.meterNo || "",
+      inspectTerm: r.inspectTerm || "",
+      locType: r.locType || "grid",
+      locLabel: r.locLabel || "",
+      lat: r.lat,
+      lng: r.lng,
+      extra: r.extra || null
+    }));
+  }
+
+  function getShareScopeCandidates(preselectedUids = null) {
+    const all = (state.records || []).slice();
+    const hasQuickSearch = Boolean(String(state.quickSearchQuery || "").trim());
+    const hasCondFilter = hasActiveConditionFilter();
+    const filtered = (hasCondFilter || hasQuickSearch)
+      ? all.filter(r => (!hasCondFilter || !r.filteredOut) && (!hasQuickSearch || recordMatchesQuickSearch(r, state.quickSearchQuery)))
+      : [];
+    const pending = all.filter(r => !r.inspected);
+    const map = getMap();
+    const viewBounds = map && typeof map.getBounds === "function" ? map.getBounds() : null;
+    const viewport = viewBounds
+      ? all.filter(r => isRecordSelectableOnMap(r) && viewBounds.contains([r.lat, r.lng]))
+      : [];
+    const seqs = all.map(r => Number(r.seqNo)).filter(n => Number.isFinite(n) && n > 0);
+    const minSeq = seqs.length ? Math.min(...seqs) : 1;
+    const maxSeq = seqs.length ? Math.max(...seqs) : all.length;
+    const custom = (preselectedUids instanceof Set && preselectedUids.size > 0)
+      ? all.filter(r => preselectedUids.has(r.uid))
+      : [];
+    return {
+      all,
+      filtered,
+      hasFilteredSubset: filtered.length > 0 && filtered.length < all.length,
+      pending,
+      hasPendingSubset: pending.length > 0 && pending.length < all.length,
+      viewport,
+      minSeq,
+      maxSeq,
+      custom,
+      hasCustom: custom.length > 0
+    };
+  }
+
+  // 點擊「分享連結」時：支援方案 A（範圍選擇）與方案 B（地圖拉框／點選派工），保留原始序號且不動母檔
+  async function handleShareLinkClick(arg = null) {
     if (state.isReadOnlyShare) {
       showToast("現場派工巡查模式禁止再次分享！", "dup");
       return;
@@ -11131,12 +11487,73 @@
       return;
     }
 
+    const preselectedUids = (arg && !(arg instanceof Event) && arg.preselectedUids instanceof Set && arg.preselectedUids.size > 0)
+      ? new Set(arg.preselectedUids)
+      : null;
+    const scopes = getShareScopeCandidates(preselectedUids);
+    const defaultScope = scopes.hasCustom ? "custom" : "all";
     const currentPreset = buildSharePresetFilter();
-    let shareOpts = { shareTitle: "", resetInspected: true, presetFilter: null };
+
+    const getRangeRecords = (startVal, endVal) => {
+      const s = Number(startVal);
+      const e = Number(endVal);
+      if (!Number.isFinite(s) || !Number.isFinite(e)) return [];
+      const lo = Math.min(s, e);
+      const hi = Math.max(s, e);
+      return scopes.all.filter(r => Number(r.seqNo) >= lo && Number(r.seqNo) <= hi);
+    };
+
+    let shareOpts = {
+      shareTitle: "",
+      resetInspected: true,
+      presetFilter: null,
+      records: toCleanShareRecordList(scopes.all),
+      recordUids: scopes.all.map(r => r.uid),
+      scopeLabel: ""
+    };
+
     if (window.GlobalModal && window.GlobalModal.show) {
-      const doneCount = state.records.filter(r => r.inspected).length;
+      const initialRecs = defaultScope === "custom" ? scopes.custom : scopes.all;
+      const initialDone = initialRecs.filter(r => r.inspected).length;
+      const scopeOptHtml = (val, label, extra = "", disabled = false) => `
+        <label class="bm-share-scope-opt${disabled ? " is-disabled" : ""}${defaultScope === val ? " is-checked" : ""}">
+          <input type="radio" name="bmShareScope" value="${val}" ${defaultScope === val ? "checked" : ""} ${disabled ? "disabled" : ""} />
+          <span>${label}</span>
+          ${extra}
+        </label>
+      `;
+      const customHtml = scopes.hasCustom
+        ? scopeOptHtml("custom", `🟩 地圖框選點位（已選 <strong>${scopes.custom.length}</strong> 只）`, `<button type="button" id="bmShareEditMapSelectBtn" class="bm-share-inline-btn">重新框選</button>`)
+        : "";
+      const filteredHtml = scopes.hasFilteredSubset
+        ? scopeOptHtml("filtered", `🌪️ 僅目前篩選／搜尋結果（<strong>${scopes.filtered.length}</strong> 只）`)
+        : "";
+      const pendingHtml = scopes.hasPendingSubset
+        ? scopeOptHtml("pending", `⏳ 僅尚未已跑（待跑 <strong>${scopes.pending.length}</strong> 只）`)
+        : "";
+      const viewportHtml = scopeOptHtml(
+        "viewport",
+        scopes.viewport.length > 0
+          ? `🗺️ 目前地圖視野內（<strong>${scopes.viewport.length}</strong> 只）`
+          : `🗺️ 目前地圖視野內（視野內無點位）`,
+        "",
+        scopes.viewport.length === 0
+      );
+      const rangeHtml = `
+        <label class="bm-share-scope-opt">
+          <input type="radio" name="bmShareScope" value="range" />
+          <span class="bm-share-range-row">
+            🔢 序號
+            <input type="number" id="bmShareRangeStart" min="${scopes.minSeq}" max="${scopes.maxSeq}" value="${scopes.minSeq}" />
+            ～
+            <input type="number" id="bmShareRangeEnd" min="${scopes.minSeq}" max="${scopes.maxSeq}" value="${Math.min(scopes.maxSeq, scopes.minSeq + Math.max(0, Math.min(99, scopes.maxSeq - scopes.minSeq)))}" />
+            <span id="bmShareRangeCount" class="bm-share-range-count"></span>
+          </span>
+        </label>
+      `;
+
       const presetFilterOptionHtml = currentPreset ? `
-              <label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 10px;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;cursor:pointer;font-size:12px;color:#92400e;">
+              <label id="bmSharePresetFilterWrap" style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 10px;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;cursor:pointer;font-size:12px;color:#92400e;">
                 <input id="bmShareIncludeFilterChk" type="checkbox" checked style="margin-top:2px;flex-shrink:0;" />
                 <span>
                   <strong>一併帶入目前的篩選設定（${currentPreset.mode === "highlight" ? "✨ 高亮顯示全部" : "🙈 只看符合"}）</strong><br>
@@ -11144,50 +11561,167 @@
                 </span>
               </label>
       ` : "";
+
+      const getCurrentSelection = () => {
+        const checkedScope = document.querySelector('input[name="bmShareScope"]:checked')?.value || defaultScope;
+        let recs = scopes.all;
+        let label = "";
+        if (checkedScope === "custom") { recs = scopes.custom; label = `地圖框選 ${recs.length}只`; }
+        else if (checkedScope === "filtered") { recs = scopes.filtered; label = `篩選結果 ${recs.length}只`; }
+        else if (checkedScope === "pending") { recs = scopes.pending; label = `僅待跑 ${recs.length}只`; }
+        else if (checkedScope === "viewport") { recs = scopes.viewport; label = `地圖視野內 ${recs.length}只`; }
+        else if (checkedScope === "range") {
+          const s = document.getElementById("bmShareRangeStart")?.value;
+          const e = document.getElementById("bmShareRangeEnd")?.value;
+          recs = getRangeRecords(s, e);
+          const lo = Math.min(Number(s), Number(e));
+          const hi = Math.max(Number(s), Number(e));
+          label = `序號 #${lo}~#${hi}`;
+        }
+        return { scope: checkedScope, recs, label };
+      };
+
       const modalRes = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (val) => {
+          if (settled) return;
+          settled = true;
+          const gmConfirm = document.getElementById("gmConfirmBtn");
+          if (gmConfirm) gmConfirm.disabled = false;
+          resolve(val);
+        };
+
         window.GlobalModal.show({
           title: "🔗 建立現場派工分享連結",
           content: `
             <div style="font-size:13px;line-height:1.5;color:#334155;">
-              <div style="margin-bottom:10px;">
-                請輸入此批派工名稱（自己與同仁皆可一眼辨識，最多 40 字；可留空）：
-                <input id="bmShareTitleInput" type="text" maxlength="40" placeholder="例：新化洋子段巡檢、王小明 12/06"
-                  style="width:100%;margin-top:6px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;box-sizing:border-box;" />
+              <div style="margin-bottom:8px;">
+                派工名稱（自己與同仁皆可一眼辨識，最多 40 字；可留空）：
+                <input id="bmShareTitleInput" type="text" maxlength="40" placeholder="例：新化洋子段巡檢、王小明 12/31"
+                  style="width:100%;margin-top:5px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;box-sizing:border-box;" />
+              </div>
+              <div class="bm-share-scope-box">
+                <div class="bm-share-scope-title">📦 本次派工範圍 <small>（保留原始序號，不影響本機母檔）</small></div>
+                ${customHtml}
+                ${scopeOptHtml("all", `🌐 全部電表（<strong>${scopes.all.length}</strong> 只）`)}
+                ${filteredHtml}
+                ${pendingHtml}
+                ${viewportHtml}
+                ${rangeHtml}
+                <button type="button" id="bmShareOpenMapSelectBtn" class="bm-share-map-btn">🟩 改用地圖拉框／點選派工…</button>
               </div>
               <label style="display:flex;align-items:flex-start;gap:8px;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;cursor:pointer;font-size:12px;color:#065f46;">
                 <input id="bmShareResetInspectedChk" type="checkbox" checked style="margin-top:2px;flex-shrink:0;" />
                 <span>
                   <strong>全部重置為「待跑」給同仁重新巡查</strong>（推薦）<br>
-                  <span style="color:#047857;">目前本機已有 ${doneCount} / ${state.records.length} 戶為已跑；勾選後同仁點開會看見完整 ${state.records.length} 戶待跑，不影響您本機進度。</span>
+                  <span id="bmShareResetSubText" style="color:#047857;">目前選取範圍已有 ${initialDone} / ${initialRecs.length} 戶為已跑；勾選後同仁點開會看見完整 ${initialRecs.length} 戶待跑，不影響您本機進度。</span>
                 </span>
               </label>
               ${presetFilterOptionHtml}
             </div>
           `,
           type: "confirm",
-          confirmText: "☁️ 建立分享連結",
+          confirmText: `☁️ 建立分享連結（${initialRecs.length} 只）`,
           cancelText: "取消",
           onConfirm: () => {
             const titleVal = document.getElementById("bmShareTitleInput")?.value?.trim() || "";
             const resetVal = Boolean(document.getElementById("bmShareResetInspectedChk")?.checked);
             const includeFilter = Boolean(document.getElementById("bmShareIncludeFilterChk")?.checked);
-            resolve({
+            const sel = getCurrentSelection();
+            const hasMixedFilter = sel.recs.some(r => !r.filteredOut) && sel.recs.some(r => r.filteredOut);
+            finish({
               ok: true,
               shareTitle: titleVal,
               resetInspected: resetVal,
-              presetFilter: (currentPreset && includeFilter)
+              recs: sel.recs,
+              scopeLabel: sel.label,
+              presetFilter: (currentPreset && sel.scope !== "filtered" && includeFilter && hasMixedFilter)
                 ? { mode: currentPreset.mode, filters: currentPreset.filters, summary: currentPreset.summary }
                 : null
             });
           },
-          onCancel: () => resolve({ ok: false })
+          onCancel: () => finish({ ok: false })
         });
+
+        setTimeout(() => {
+          const rangeStart = document.getElementById("bmShareRangeStart");
+          const rangeEnd = document.getElementById("bmShareRangeEnd");
+          const rangeCount = document.getElementById("bmShareRangeCount");
+          const resetSub = document.getElementById("bmShareResetSubText");
+          const presetWrap = document.getElementById("bmSharePresetFilterWrap");
+          const presetChk = document.getElementById("bmShareIncludeFilterChk");
+          const gmConfirm = document.getElementById("gmConfirmBtn");
+
+          const syncModalScopeUI = () => {
+            document.querySelectorAll(".bm-share-scope-opt").forEach(lbl => {
+              const r = lbl.querySelector('input[name="bmShareScope"]');
+              lbl.classList.toggle("is-checked", Boolean(r?.checked));
+            });
+            if (rangeStart && rangeEnd && rangeCount) {
+              const rRecs = getRangeRecords(rangeStart.value, rangeEnd.value);
+              rangeCount.textContent = `共 ${rRecs.length} 只`;
+            }
+            const sel = getCurrentSelection();
+            const count = sel.recs.length;
+            const doneCnt = sel.recs.filter(r => r.inspected).length;
+            if (gmConfirm) {
+              gmConfirm.disabled = count === 0;
+              gmConfirm.textContent = count > 0 ? `☁️ 建立分享連結（${count} 只）` : "所選範圍無電表";
+            }
+            if (resetSub) {
+              resetSub.textContent = `目前選取範圍已有 ${doneCnt} / ${count} 戶為已跑；勾選後同仁點開會看見完整 ${count} 戶待跑，不影響您本機進度。`;
+            }
+            if (presetWrap) {
+              const hidePreset = sel.scope === "filtered";
+              presetWrap.style.display = hidePreset ? "none" : "flex";
+              if (hidePreset && presetChk) presetChk.checked = false;
+            }
+          };
+
+          document.querySelectorAll('input[name="bmShareScope"]').forEach(el => {
+            el.addEventListener("change", syncModalScopeUI);
+          });
+          [rangeStart, rangeEnd].forEach(inp => {
+            inp?.addEventListener("input", () => {
+              const rangeRadio = document.querySelector('input[name="bmShareScope"][value="range"]');
+              if (rangeRadio && !rangeRadio.checked) rangeRadio.checked = true;
+              syncModalScopeUI();
+            });
+          });
+
+          const openMapSelect = (seedSet) => {
+            if (window.GlobalModal?.overlay) window.GlobalModal.overlay.style.display = "none";
+            finish({ ok: false, openMapSelect: true, seedUids: seedSet });
+          };
+          document.getElementById("bmShareOpenMapSelectBtn")?.addEventListener("click", () => {
+            openMapSelect(preselectedUids ? new Set(preselectedUids) : null);
+          });
+          document.getElementById("bmShareEditMapSelectBtn")?.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openMapSelect(preselectedUids ? new Set(preselectedUids) : null);
+          });
+
+          syncModalScopeUI();
+        }, 30);
       });
+
+      if (modalRes && modalRes.openMapSelect) {
+        enterBatchDispatchSelectMode(modalRes.seedUids || null);
+        return;
+      }
       if (!modalRes || !modalRes.ok) return;
+      if (!modalRes.recs || !modalRes.recs.length) {
+        showToast("所選範圍內沒有符合的電表，請調整範圍後再試", "dup");
+        return;
+      }
       shareOpts = {
         shareTitle: modalRes.shareTitle,
         resetInspected: modalRes.resetInspected,
-        presetFilter: modalRes.presetFilter
+        presetFilter: modalRes.presetFilter,
+        records: toCleanShareRecordList(modalRes.recs),
+        recordUids: modalRes.recs.map(r => r.uid),
+        scopeLabel: modalRes.scopeLabel || ""
       };
     }
 
@@ -11223,7 +11757,10 @@
       showToast("正在產生專屬短網址…");
       const resetInspected = options?.resetInspected !== false;
       const shareTitle = String(options?.shareTitle || "").trim();
-      const compact = state.records.map(r => [
+      const targetRecords = (Array.isArray(options?.records) && options.records.length > 0)
+        ? options.records
+        : state.records;
+      const compact = targetRecords.map(r => [
         r.seqNo,
         Number(Number(r.lat).toFixed(5)),
         Number(Number(r.lng).toFixed(5)),
@@ -11257,7 +11794,7 @@
         }
       } catch (clipErr) {}
 
-      showShareModal(shortUrl, longUrl, state.records.length, copied, isShort, "", shareTitle);
+      showShareModal(shortUrl, longUrl, targetRecords.length, copied, isShort, "", shareTitle);
     } catch (err) {
       console.error("產生分享連結失敗：", err);
       showToast("產生分享連結失敗：" + err.message, "error");
@@ -11676,6 +12213,7 @@
           return false;
         }
 
+        exitBatchDispatchSelectMode({ clearSelection: true });
         state.isReadOnlyShare = true;
         state.shareHash = targetShareHash;
         state.shareTitle = isV2Obj ? String(rawPayload.shareTitle || "").trim() : "";
@@ -11768,6 +12306,7 @@
       const records = tuples.map((t, idx) => tupleToRecord(t, idx));
       if (!records.length) return false;
 
+      exitBatchDispatchSelectMode({ clearSelection: true });
       state.isReadOnlyShare = true;
       state.shareHash = hashString(raw);
       state.shareTitle = "";

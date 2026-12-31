@@ -2503,7 +2503,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.79-tn";
+          verLink.textContent = "系統版本：v2.8.80-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -5400,6 +5400,8 @@ window.__appBooted = true;
               shareTitle: resume.shareTitle || "",
               resetInspected: resume.resetInspected !== false,
               presetFilter: resume.presetFilter || null,
+              recordUids: Array.isArray(resume.recordUids) ? resume.recordUids : null,
+              scopeLabel: resume.scopeLabel || "",
             });
           } else if (resume.type === "batch_share_result_upload") {
             if (window.__resumeBatchShareResultUpload) {
@@ -6931,17 +6933,30 @@ window.__appBooted = true;
           const presetFilter = (options?.presetFilter && typeof options.presetFilter === "object" && options.presetFilter.filters)
             ? options.presetFilter
             : null;
+          const recordUids = (Array.isArray(options?.recordUids) && options.recordUids.length)
+            ? options.recordUids.map(String)
+            : null;
+          const scopeLabel = String(options?.scopeLabel || "").trim();
           if (button) { button.disabled = true; button.textContent = "☁️ 登入 Google 中…"; }
 
-          window.__v2DriveResume = { type: "bookmark_share", subType: type, shareTitle, resetInspected, presetFilter };
+          window.__v2DriveResume = { type: "bookmark_share", subType: type, shareTitle, resetInspected, presetFilter, recordUids, scopeLabel };
 
           let bookmarks = [];
           if (type === "batch") {
-            if (window.__getBatchRecords) {
-              try { bookmarks = window.__getBatchRecords() || []; } catch {}
-            }
-            if (!bookmarks.length) {
-              try { bookmarks = JSON.parse(localStorage.getItem(cfg.lsKey) || "[]"); } catch {}
+            if (Array.isArray(options?.records) && options.records.length) {
+              bookmarks = options.records.slice();
+            } else {
+              if (window.__getBatchRecords) {
+                try { bookmarks = window.__getBatchRecords() || []; } catch {}
+              }
+              if (!bookmarks.length) {
+                try { bookmarks = JSON.parse(localStorage.getItem(cfg.lsKey) || "[]"); } catch {}
+              }
+              if (recordUids && bookmarks.length) {
+                const uidSet = new Set(recordUids);
+                const subset = bookmarks.filter(r => uidSet.has(String(r.uid)));
+                if (subset.length) bookmarks = subset;
+              }
             }
           }
 
@@ -6989,7 +7004,8 @@ window.__appBooted = true;
             const presetDesc = presetFilter
               ? ` · 含預設篩選(${presetFilter.mode === "highlight" ? "高亮全部" : "只看符合"})`
               : "";
-            const description = `🔗 現場巡查專用分享檔${titleDesc} (${bookmarks.length} 只電表 · ${statusDesc}${presetDesc}) · 刪除此檔即作廢分享網址 · 建立於 ${now.toLocaleString("zh-TW")}`;
+            const scopeDesc = scopeLabel ? ` · ${scopeLabel}` : "";
+            const description = `🔗 現場巡查專用分享檔${titleDesc} (${bookmarks.length} 只電表 · ${statusDesc}${scopeDesc}${presetDesc}) · 刪除此檔即作廢分享網址 · 建立於 ${now.toLocaleString("zh-TW")}`;
 
             bookmarkDriveProgressUpdate(type, 30, "上傳分享檔 0%…");
             const uploaded = await uploadZipToDrive(blob, fileName, (pct) => {

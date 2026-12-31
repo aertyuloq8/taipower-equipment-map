@@ -1571,6 +1571,214 @@
   z-index: 400 !important;
 }
 
+/* --- 分批派工：地圖框選／連點選取樣式 (方案 B) --- */
+.leaflet-container.is-batch-dispatch-box {
+  cursor: crosshair !important;
+  touch-action: none !important;
+}
+.batch-marker-pin.is-dispatch-selected {
+  transform: scale(1.24);
+  border: 2.5px solid #34d399 !important;
+  box-shadow: 0 0 0 3px #059669, 0 0 0 6px rgba(16, 185, 129, 0.35), 0 4px 12px rgba(0, 0, 0, 0.45) !important;
+}
+.leaflet-tooltip.batch-meter-map-tooltip.is-dispatch-selected {
+  opacity: 1 !important;
+  z-index: 1100 !important;
+}
+.leaflet-tooltip.batch-meter-map-tooltip.is-dispatch-selected .batch-map-label {
+  border: 2px solid #059669 !important;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35), 0 3px 10px rgba(0, 0, 0, 0.28) !important;
+  font-weight: 800;
+}
+
+.v2-batch-dispatch-bar {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1055;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1.5px solid #059669;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2);
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 140px);
+  backdrop-filter: blur(6px);
+}
+.v2-batch-dispatch-bar[hidden] {
+  display: none !important;
+}
+.v2-batch-dispatch-info {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #065f46;
+  white-space: nowrap;
+}
+.v2-batch-dispatch-info strong {
+  color: #047857;
+  font-size: 13.5px;
+  font-weight: 900;
+}
+.v2-batch-dispatch-sub {
+  margin-left: 6px;
+  color: #64748b;
+  font-size: 11px;
+  font-weight: 600;
+}
+.v2-batch-dispatch-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.v2-batch-dispatch-btn {
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.v2-batch-dispatch-btn.is-mode-active {
+  background: #ecfdf5;
+  border-color: #059669;
+  color: #065f46;
+}
+.v2-batch-dispatch-btn.is-primary {
+  background: #059669;
+  border-color: #047857;
+  color: #fff;
+}
+.v2-batch-dispatch-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 分享彈窗內之分批派工範圍選擇卡片 (方案 A) */
+.bm-share-scope-box {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bm-share-scope-title {
+  font-size: 12px;
+  font-weight: 800;
+  color: #0f172a;
+  margin-bottom: 2px;
+}
+.bm-share-scope-title small {
+  font-weight: 500;
+  color: #64748b;
+}
+.bm-share-scope-opt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #334155;
+  cursor: pointer;
+}
+.bm-share-scope-opt.is-checked {
+  background: #ecfdf5;
+  border-color: #6ee7b7;
+  color: #065f46;
+}
+.bm-share-scope-opt.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.bm-share-scope-opt input[type="radio"] {
+  margin: 0;
+  flex-shrink: 0;
+}
+.bm-share-range-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.bm-share-range-row input[type="number"] {
+  width: 62px;
+  padding: 3px 5px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-size: 12px;
+  text-align: center;
+}
+.bm-share-range-count {
+  font-weight: 700;
+  color: #0f766e;
+  margin-left: 2px;
+}
+.bm-share-inline-btn {
+  margin-left: auto;
+  padding: 2px 7px;
+  border: 1px solid #059669;
+  border-radius: 5px;
+  background: #fff;
+  color: #047857;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.bm-share-map-btn {
+  margin-top: 4px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px dashed #059669;
+  border-radius: 6px;
+  background: #ecfdf5;
+  color: #065f46;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (max-width: 768px) {
+  .v2-batch-dispatch-bar {
+    left: 10px;
+    right: 64px;
+    bottom: 14px;
+    transform: none;
+    max-width: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .v2-batch-dispatch-sub {
+    display: none;
+  }
+  .v2-batch-dispatch-btns {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .v2-batch-dispatch-btn {
+    padding: 4px 5px;
+    font-size: 11px;
+    min-height: 32px;
+  }
+  .v2-batch-dispatch-btn.is-primary {
+    flex: 1 1 auto;
+  }
+}
+
 /* 地圖地址標籤已跑樣式 (顯示全部時) */
 .batch-meter-map-tooltip.is-all-done,
 .batch-map-label.is-all-done {
