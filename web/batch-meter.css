@@ -1428,6 +1428,29 @@
   font-weight: 700;
   white-space: nowrap;
 }
+/* 篩選「✨ 高亮顯示全部」模式：左側清單顯示全部（原順序），符合條件加金黃左邊框與徽章 */
+.v2-batch-item.is-filter-highlight {
+  background: linear-gradient(180deg, #fffbeb 0%, #fef9c3 100%);
+  border-color: #f59e0b;
+  border-left: 4px solid #f59e0b;
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.16);
+}
+.v2-batch-item.is-filter-dim {
+  background: #f8fafc;
+  opacity: 0.86;
+}
+.v2-batch-badge-filter-match {
+  display: inline-block;
+  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+  color: #ffffff;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+  margin-right: 4px;
+  vertical-align: middle;
+}
 .v2-batch-item-footer {
   margin-top: 6px;
   display: flex;
@@ -2898,6 +2921,11 @@
 #batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-badge-inspected {
   margin-right: 4px;
   vertical-align: middle;
+}
+#batchMeterList.is-compact .v2-batch-item:not(.is-expanded) .v2-batch-badge-filter-match {
+  font-size: 9.5px;
+  padding: 0 4px;
+  margin-right: 3px;
 }
 #batchMeterList.is-compact .v2-batch-item.is-expanded .v2-batch-compact-collapse-btn {
   display: inline-flex;

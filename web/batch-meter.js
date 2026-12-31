@@ -2850,7 +2850,8 @@
 
   function shouldHideRecordCard(r) {
     if (!r) return true;
-    if (r.filteredOut) return true;
+    const keepAllInHighlight = state.filterDisplayMode === "highlight" && hasActiveConditionFilter();
+    if (r.filteredOut && !keepAllInHighlight) return true;
     const hasQuickSearch = Boolean(String(state.quickSearchQuery || "").trim());
     if (hasQuickSearch && !recordMatchesQuickSearch(r, state.quickSearchQuery)) return true;
     if (!matchesPatrolStatusFilter(r)) return true;
@@ -2882,7 +2883,10 @@
     const row = controls.photoFilterRow || document.getElementById("batchPhotoFilterRow");
     if (!row) return;
     const active = state.photoStatusFilter || "all";
-    const allUnfiltered = (state.records || []).filter(r => !r.filteredOut);
+    const keepAllInHighlight = state.filterDisplayMode === "highlight" && hasActiveConditionFilter();
+    const allUnfiltered = keepAllInHighlight
+      ? (state.records || [])
+      : (state.records || []).filter(r => !r.filteredOut);
     const base = allUnfiltered.filter(r => matchesPatrolStatusFilter(r));
     let noCount = 0, hasCount = 0, todayCount = 0;
     base.forEach(r => {
@@ -3893,7 +3897,7 @@
     applyFilters();
     const matchedCount = state.records.filter(r => !r.filteredOut).length;
     if (state.filterDisplayMode === "highlight" && matchedCount < state.records.length) {
-      showToast(`✨ 已套用高亮篩選！符合 ${matchedCount} 筆放大高亮，其餘鄰近點淡化保留`);
+      showToast(`✨ 已套用高亮篩選！符合 ${matchedCount} 筆標金高亮，其餘鄰近點保留顯示`);
     } else {
       showToast(`🌪️ 已套用條件篩選！符合 ${matchedCount} 筆`);
     }
@@ -4854,19 +4858,24 @@
     const isExpanded = _expandedBatchCardUids.has(r.uid);
     const isEditingHold = Boolean(state.hideInspected !== false && r.inspected && r._keepVisibleWhileEditing);
     const shouldHydrate = Boolean(hydrate || isExpanded || isEditingHold);
+    const highlightModeOn = state.filterDisplayMode === "highlight" && hasActiveConditionFilter();
+    const isFilterHighlight = highlightModeOn && !r.filteredOut;
+    const isFilterDim = highlightModeOn && Boolean(r.filteredOut);
     const cls = [
       "v2-batch-item",
       r.inspected ? "is-inspected" : "",
       r.notFound ? "is-not-found" : "",
       isExpanded ? "is-expanded" : "",
-      isEditingHold ? "has-editing-hold" : ""
+      isEditingHold ? "has-editing-hold" : "",
+      isFilterHighlight ? "is-filter-highlight" : "",
+      isFilterDim ? "is-filter-dim" : ""
     ].filter(Boolean).join(" ");
 
     return `
       <div class="${cls}" data-meter-idx="${idx}" data-meter-uid="${escapeHtml(r.uid)}" data-card-hydrated="${shouldHydrate ? '1' : '0'}">
         <div class="v2-batch-item-title">
           <span class="v2-batch-item-title-text">
-            ${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}${r.notFound ? '<span class="v2-batch-badge-not-found">❓ 找不到</span>' : ''}#${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
+            ${isFilterHighlight ? '<span class="v2-batch-badge-filter-match">✨ 符合</span>' : ''}${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}${r.notFound ? '<span class="v2-batch-badge-not-found">❓ 找不到</span>' : ''}#${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
           </span>
           <div class="v2-batch-compact-actions">
             <button type="button" class="batch-compact-act-btn is-photo ${photoCnt > 0 ? 'has-photos' : ''}" data-compact-photo-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto?.('${escapeHtml(r.uid)}');" title="現場拍照">📷${photoCnt > 0 ? photoCnt : ''}</button>
@@ -10126,7 +10135,7 @@
       applyFilters();
       showToast(
         state.filterDisplayMode === "highlight"
-          ? "✨ 已切換為「高亮顯示全部」：符合條件放大發光，鄰近點淡化保留"
+          ? "✨ 已切換為「高亮顯示全部」：符合條件標金高亮，其餘鄰近點保留顯示"
           : "🙈 已切換為「只看符合」：隱藏不符合條件的點位"
       );
     });
@@ -11026,6 +11035,91 @@
     return longUrl;
   }
 
+  // 彙整目前生效中的條件篩選設定，供派工分享帶入（無篩選時回傳 null，確保分享視窗零干擾）
+  function buildSharePresetFilter() {
+    if (!state.records || !state.records.length) return null;
+    const dims = getFilterableDimensions();
+    const filtersObj = {};
+    const summaryParts = [];
+
+    dims.forEach(dim => {
+      const set = state.activeFilters[dim.key];
+      if (!set || !(set instanceof Set) || set.size === 0 || set.size >= dim.values.length) return;
+      const vals = Array.from(set);
+      filtersObj[dim.key] = vals;
+
+      const yearGroups = extractYearGroups(dim);
+      if (yearGroups.length > 0) {
+        const coveredVals = new Set();
+        const fullYears = [];
+        yearGroups.forEach(g => {
+          const hit = g.vals.filter(v => set.has(v)).length;
+          if (hit === g.vals.length) {
+            fullYears.push(g.year);
+            g.vals.forEach(v => coveredVals.add(v));
+          }
+        });
+        if (fullYears.length > 0 && coveredVals.size === set.size) {
+          summaryParts.push(`${dim.key} ${fullYears.join("、")}年`);
+          return;
+        }
+      }
+      summaryParts.push(`${dim.key} ${vals.length}項`);
+    });
+
+    if (summaryParts.length === 0) return null;
+    return {
+      mode: state.filterDisplayMode === "highlight" ? "highlight" : "hide",
+      filters: filtersObj,
+      summary: summaryParts.join(" · "),
+      matchedCount: state.records.filter(r => !r.filteredOut).length,
+      totalCount: state.records.length
+    };
+  }
+
+  // 於載入派工分享時還原預設篩選設定（向下相容完整格式與 #share= 精簡格式）
+  function applySharePresetFilter(presetFilter) {
+    state.activeFilters = {};
+    state.filterDisplayMode = "hide";
+    if (!presetFilter || typeof presetFilter !== "object" || !state.records || !state.records.length) {
+      return null;
+    }
+    const rawFilters = (presetFilter.filters && typeof presetFilter.filters === "object")
+      ? presetFilter.filters
+      : ((presetFilter.f && typeof presetFilter.f === "object") ? presetFilter.f : null);
+    if (!rawFilters) return null;
+
+    const rawMode = String(presetFilter.mode || presetFilter.m || "hide");
+    const dims = getFilterableDimensions();
+    let appliedCount = 0;
+
+    dims.forEach(dim => {
+      const arr = rawFilters[dim.key];
+      if (!Array.isArray(arr) || !arr.length) return;
+      const validAll = new Set(dim.values.map(v => v.val));
+      const valid = arr.map(v => String(v)).filter(v => validAll.has(v));
+      if (valid.length > 0 && valid.length < dim.values.length) {
+        state.activeFilters[dim.key] = new Set(valid);
+        appliedCount++;
+      }
+    });
+
+    if (!appliedCount) {
+      state.activeFilters = {};
+      state.filterDisplayMode = "hide";
+      return null;
+    }
+
+    state.filterDisplayMode = (rawMode === "highlight" || rawMode === "h") ? "highlight" : "hide";
+    state.records.forEach(r => {
+      r.filteredOut = !isRecordVisible(r);
+    });
+    return {
+      mode: state.filterDisplayMode,
+      matchedCount: state.records.filter(r => !r.filteredOut).length
+    };
+  }
+
   // 點擊「分享連結」時：先命名派工任務與決定是否重置為待跑，再上傳至 Google 雲端（可隨時作廢）
   async function handleShareLinkClick() {
     if (state.isReadOnlyShare) {
@@ -11037,9 +11131,19 @@
       return;
     }
 
-    let shareOpts = { shareTitle: "", resetInspected: true };
+    const currentPreset = buildSharePresetFilter();
+    let shareOpts = { shareTitle: "", resetInspected: true, presetFilter: null };
     if (window.GlobalModal && window.GlobalModal.show) {
       const doneCount = state.records.filter(r => r.inspected).length;
+      const presetFilterOptionHtml = currentPreset ? `
+              <label style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 10px;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;cursor:pointer;font-size:12px;color:#92400e;">
+                <input id="bmShareIncludeFilterChk" type="checkbox" checked style="margin-top:2px;flex-shrink:0;" />
+                <span>
+                  <strong>一併帶入目前的篩選設定（${currentPreset.mode === "highlight" ? "✨ 高亮顯示全部" : "🙈 只看符合"}）</strong><br>
+                  <span style="color:#b45309;">${escapeHtml(currentPreset.summary)}（符合 ${currentPreset.matchedCount} / ${currentPreset.totalCount} 筆）；同仁開啟即自動套用，仍可隨時切換或重設。</span>
+                </span>
+              </label>
+      ` : "";
       const modalRes = await new Promise((resolve) => {
         window.GlobalModal.show({
           title: "🔗 建立現場派工分享連結",
@@ -11057,6 +11161,7 @@
                   <span style="color:#047857;">目前本機已有 ${doneCount} / ${state.records.length} 戶為已跑；勾選後同仁點開會看見完整 ${state.records.length} 戶待跑，不影響您本機進度。</span>
                 </span>
               </label>
+              ${presetFilterOptionHtml}
             </div>
           `,
           type: "confirm",
@@ -11065,13 +11170,25 @@
           onConfirm: () => {
             const titleVal = document.getElementById("bmShareTitleInput")?.value?.trim() || "";
             const resetVal = Boolean(document.getElementById("bmShareResetInspectedChk")?.checked);
-            resolve({ ok: true, shareTitle: titleVal, resetInspected: resetVal });
+            const includeFilter = Boolean(document.getElementById("bmShareIncludeFilterChk")?.checked);
+            resolve({
+              ok: true,
+              shareTitle: titleVal,
+              resetInspected: resetVal,
+              presetFilter: (currentPreset && includeFilter)
+                ? { mode: currentPreset.mode, filters: currentPreset.filters, summary: currentPreset.summary }
+                : null
+            });
           },
           onCancel: () => resolve({ ok: false })
         });
       });
       if (!modalRes || !modalRes.ok) return;
-      shareOpts = { shareTitle: modalRes.shareTitle, resetInspected: modalRes.resetInspected };
+      shareOpts = {
+        shareTitle: modalRes.shareTitle,
+        resetInspected: modalRes.resetInspected,
+        presetFilter: modalRes.presetFilter
+      };
     }
 
     if (window.__bookmarkDrive && window.__bookmarkDrive.share) {
@@ -11121,7 +11238,13 @@
         cleanExtraForShare(r.extra, r)
       ]);
 
-      const b64 = await compressShareData(compact);
+      const pf = (options?.presetFilter && typeof options.presetFilter === "object" && options.presetFilter.filters)
+        ? options.presetFilter
+        : null;
+      const payloadToCompress = pf
+        ? { v: 2, r: compact, pf: { m: pf.mode === "highlight" ? "h" : "f", f: pf.filters } }
+        : compact;
+      const b64 = await compressShareData(payloadToCompress);
       const longUrl = `${location.origin}${location.pathname}#share=${b64}`;
       const shortUrl = await createShortUrl(longUrl);
       const isShort = Boolean(shortUrl && shortUrl !== longUrl);
@@ -11387,6 +11510,8 @@
       state.shareCreatedAt = "";
       state.patrolStatusFilter = "all";
       state.photoStatusFilter = "all";
+      state.activeFilters = {};
+      state.filterDisplayMode = "hide";
       updatePatrolFilterUI();
       clearQuickSearchInput(false);
 
@@ -11557,9 +11682,13 @@
         state.shareCreatedAt = isV2Obj ? String(rawPayload.createdAt || "").trim() : "";
         state.patrolStatusFilter = "all";
         state.photoStatusFilter = "all";
+        state.activeFilters = {};
+        state.filterDisplayMode = "hide";
         updatePatrolFilterUI();
         clearQuickSearchInput(false);
         state.records = applyDeterministicShareUids(normalizeImportedRecords(rawRecords), state.shareHash);
+        const loadedPresetFilter = isV2Obj ? (rawPayload.presetFilter || null) : null;
+        const appliedPreset = applySharePresetFilter(loadedPresetFilter);
 
         const guestSet = loadGuestInspectedSeqSet(state.shareHash);
         if (guestSet) {
@@ -11585,7 +11714,7 @@
         await refreshAllBatchPhotoSlots();
         updatePatrolToggleUI();
         updateSummaryBadges();
-        updateFilterStatusUI(state.records.length);
+        updateFilterStatusUI();
         applyReadOnlyShareUI(state.records.length);
 
         const map = getMap();
@@ -11601,7 +11730,12 @@
         setTimeout(() => { switchTab("list"); setPanelOpen(true); }, 350);
 
         const labelPrefix = state.shareTitle ? `「${state.shareTitle}」` : "";
-        showToast(`📋 已載入派工分享${labelPrefix}（共 ${state.records.length} 只電表）`);
+        if (appliedPreset) {
+          const modeLabel = appliedPreset.mode === "highlight" ? "高亮篩選" : "預設篩選";
+          showToast(`📋 已載入派工分享${labelPrefix}（共 ${state.records.length} 只 · 已套用${modeLabel}，符合 ${appliedPreset.matchedCount} 筆）`);
+        } else {
+          showToast(`📋 已載入派工分享${labelPrefix}（共 ${state.records.length} 只電表）`);
+        }
         return true;
       } catch (err) {
         console.error("載入雲端分享失敗：", err);
@@ -11626,7 +11760,9 @@
     if (!raw) return false;
 
     try {
-      const tuples = await decompressShareData(raw);
+      const decoded = await decompressShareData(raw);
+      const isCompactV2Obj = Boolean(decoded && !Array.isArray(decoded) && typeof decoded === "object" && Array.isArray(decoded.r));
+      const tuples = isCompactV2Obj ? decoded.r : decoded;
       if (!Array.isArray(tuples) || !tuples.length) return false;
 
       const records = tuples.map((t, idx) => tupleToRecord(t, idx));
@@ -11638,9 +11774,13 @@
       state.shareCreatedAt = "";
       state.patrolStatusFilter = "all";
       state.photoStatusFilter = "all";
+      state.activeFilters = {};
+      state.filterDisplayMode = "hide";
       updatePatrolFilterUI();
       clearQuickSearchInput(false);
       state.records = applyDeterministicShareUids(records, state.shareHash);
+      const loadedPresetFilter = isCompactV2Obj ? (decoded.pf || null) : null;
+      const appliedPreset = applySharePresetFilter(loadedPresetFilter);
 
       const guestSet = loadGuestInspectedSeqSet(state.shareHash);
       if (guestSet) {
@@ -11666,7 +11806,7 @@
       await refreshAllBatchPhotoSlots();
       updatePatrolToggleUI();
       updateSummaryBadges();
-      updateFilterStatusUI(state.records.length);
+      updateFilterStatusUI();
       applyReadOnlyShareUI(state.records.length);
 
       const map = getMap();
@@ -11681,7 +11821,12 @@
       setPanelOpen(true);
       setTimeout(() => { switchTab("list"); setPanelOpen(true); }, 350);
 
-      showToast(`📋 已載入現場巡查分享（共 ${records.length} 只電表，唯讀保護）`);
+      if (appliedPreset) {
+        const modeLabel = appliedPreset.mode === "highlight" ? "高亮篩選" : "預設篩選";
+        showToast(`📋 已載入現場巡查分享（共 ${records.length} 只 · 已套用${modeLabel}，符合 ${appliedPreset.matchedCount} 筆）`);
+      } else {
+        showToast(`📋 已載入現場巡查分享（共 ${records.length} 只電表，唯讀保護）`);
+      }
       return true;
     } catch (err) {
       console.error("解析分享資料失敗：", err);

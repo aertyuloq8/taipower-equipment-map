@@ -2503,7 +2503,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.77-tn";
+          verLink.textContent = "系統版本：v2.8.78-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -5399,6 +5399,7 @@ window.__appBooted = true;
             bookmarkDrive.share(resume.subType, {
               shareTitle: resume.shareTitle || "",
               resetInspected: resume.resetInspected !== false,
+              presetFilter: resume.presetFilter || null,
             });
           } else if (resume.type === "batch_share_result_upload") {
             if (window.__resumeBatchShareResultUpload) {
@@ -6927,9 +6928,12 @@ window.__appBooted = true;
           const originalText = button ? button.textContent : "";
           const shareTitle = String(options?.shareTitle || "").trim();
           const resetInspected = options?.resetInspected !== false;
+          const presetFilter = (options?.presetFilter && typeof options.presetFilter === "object" && options.presetFilter.filters)
+            ? options.presetFilter
+            : null;
           if (button) { button.disabled = true; button.textContent = "☁️ 登入 Google 中…"; }
 
-          window.__v2DriveResume = { type: "bookmark_share", subType: type, shareTitle, resetInspected };
+          window.__v2DriveResume = { type: "bookmark_share", subType: type, shareTitle, resetInspected, presetFilter };
 
           let bookmarks = [];
           if (type === "batch") {
@@ -6977,11 +6981,15 @@ window.__appBooted = true;
               createdAt: now.toLocaleString("zh-TW"),
               resetInspected,
               records: cleanBookmarks,
+              ...(presetFilter ? { presetFilter } : {}),
             };
             const blob = new Blob([JSON.stringify(sharePayload, null, 2)], { type: "application/json" });
             const titleDesc = shareTitle ? `【${shareTitle}】` : "";
             const statusDesc = resetInspected ? "已重置全待跑" : "保留原進度";
-            const description = `🔗 現場巡查專用分享檔${titleDesc} (${bookmarks.length} 只電表 · ${statusDesc}) · 刪除此檔即作廢分享網址 · 建立於 ${now.toLocaleString("zh-TW")}`;
+            const presetDesc = presetFilter
+              ? ` · 含預設篩選(${presetFilter.mode === "highlight" ? "高亮全部" : "只看符合"})`
+              : "";
+            const description = `🔗 現場巡查專用分享檔${titleDesc} (${bookmarks.length} 只電表 · ${statusDesc}${presetDesc}) · 刪除此檔即作廢分享網址 · 建立於 ${now.toLocaleString("zh-TW")}`;
 
             bookmarkDriveProgressUpdate(type, 30, "上傳分享檔 0%…");
             const uploaded = await uploadZipToDrive(blob, fileName, (pct) => {
