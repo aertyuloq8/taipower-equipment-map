@@ -9,11 +9,6 @@
   "use strict";
 
   const ORDER = ["batch", "inspection", "address", "cadastre"];
-  const BATCH_MODE_META = {
-    auto: { icon: "🏷️", short: "自動", title: "批次標籤：自動" },
-    pins: { icon: "🔢", short: "只圖標", title: "批次標籤：只圖標" },
-    hidden: { icon: "🙈", short: "全隱藏", title: "批次標籤：全隱藏" },
-  };
 
   let _popoverOpen = false;
   let _mapBound = false;
@@ -47,11 +42,6 @@
     return String(val ?? "").replace(/[&<>"']/g, ch => ({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
     }[ch]));
-  }
-
-  function isShareSingleBatchMode() {
-    const batch = getAdapters().batch;
-    return Boolean(batch && typeof batch.isReadOnlyShare === "function" && batch.isReadOnlyShare());
   }
 
   function closePopover() {
@@ -190,26 +180,18 @@
       fab.dataset.labelMode = batchMode;
       fab.classList.remove("is-mode-auto", "is-mode-pins", "is-mode-hidden", "has-partial-hidden");
 
-      if (isShareSingleBatchMode()) {
-        const meta = BATCH_MODE_META[batchMode] || BATCH_MODE_META.auto;
-        if (iconEl) iconEl.textContent = meta.icon;
-        if (textEl) textEl.textContent = meta.short;
-        fab.title = `${meta.title}（點擊切換）`;
-        fab.classList.add(`is-mode-${batchMode}`);
+      if (allHidden) {
+        if (iconEl) iconEl.textContent = "🙈";
+        if (textEl) textEl.textContent = "已全關";
+        fab.classList.add("is-mode-hidden");
+        fab.title = "圖面標記已全部隱藏（點擊展開快控）";
       } else {
-        if (allHidden) {
-          if (iconEl) iconEl.textContent = "🙈";
-          if (textEl) textEl.textContent = "已全關";
-          fab.classList.add("is-mode-hidden");
-          fab.title = "圖面標記已全部隱藏（點擊展開快控）";
-        } else {
-          if (iconEl) iconEl.textContent = "👁️";
-          if (textEl) textEl.textContent = "標記";
-          if (partialHidden) fab.classList.add("has-partial-hidden");
-          fab.title = partialHidden
-            ? `圖面標記快控（顯示 ${visibleLayers.length}/${active.length} 類）`
-            : `圖面標記快控（共 ${active.length} 類）`;
-        }
+        if (iconEl) iconEl.textContent = "👁️";
+        if (textEl) textEl.textContent = "標記";
+        if (partialHidden) fab.classList.add("has-partial-hidden");
+        fab.title = partialHidden
+          ? `圖面標記快控（顯示 ${visibleLayers.length}/${active.length} 類）`
+          : `圖面標記快控（共 ${active.length} 類）`;
       }
       fab.setAttribute("aria-expanded", String(_popoverOpen));
       fab.classList.toggle("is-popover-open", _popoverOpen);
@@ -225,11 +207,6 @@
   }
 
   function onMarkerFabClick() {
-    if (isShareSingleBatchMode()) {
-      getAdapters().batch?.cycleMode?.();
-      syncUi();
-      return;
-    }
     if (_popoverOpen) closePopover();
     else openPopover();
   }
@@ -247,8 +224,8 @@
     }
     map.closePopup?.();
 
-    // 若僅有批次（或分享模式），維持 100% 原本批次全視野行為
-    if (isShareSingleBatchMode() || (active.length === 1 && active[0].key === "batch")) {
+    // 若僅有批次，維持 100% 原本批次全視野行為
+    if (active.length === 1 && active[0].key === "batch") {
       active[0].fitOnly?.();
       return;
     }
