@@ -1220,6 +1220,10 @@
   color: #dc2626;
   font-weight: 700;
 }
+.v2-filter-action-link.is-manage {
+  color: #6d28d9;
+  font-weight: 700;
+}
 .v2-filter-chips {
   display: flex;
   flex-wrap: wrap;
@@ -2047,6 +2051,130 @@
 }
 .bm-dispatch-table tbody tr:hover td {
   background: #f0fdf4;
+}
+
+/* 派工批次管理視窗 */
+.bm-dispatch-modal.is-manager {
+  width: min(560px, 95vw);
+}
+.bm-mgr-head {
+  background: #f5f3ff;
+  border-bottom-color: #ddd6fe;
+}
+.bm-mgr-head .bm-dispatch-modal-title {
+  color: #5b21b6;
+}
+.bm-mgr-hint {
+  margin: 0;
+  padding: 8px 16px;
+  font-size: 11.5px;
+  color: #64748b;
+  background: #faf5ff;
+  border-bottom: 1px solid #ede9fe;
+  line-height: 1.4;
+}
+.bm-mgr-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bm-mgr-empty {
+  text-align: center;
+  padding: 24px 12px;
+  color: #94a3b8;
+  font-size: 13px;
+}
+.bm-mgr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #fff;
+}
+.bm-mgr-info {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.bm-mgr-name {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #4c1d95;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bm-mgr-stats {
+  font-size: 11.5px;
+  color: #64748b;
+  margin-top: 2px;
+}
+.bm-mgr-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.bm-mgr-btn {
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #334155;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bm-mgr-btn[hidden] {
+  display: none !important;
+}
+.bm-mgr-btn.is-view {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1d4ed8;
+}
+.bm-mgr-btn.is-undo {
+  background: #fff7ed;
+  border-color: #fdba74;
+  color: #c2410c;
+}
+.bm-mgr-btn.is-unassigned {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  color: #334155;
+}
+.bm-mgr-btn.is-danger-all {
+  background: #fef2f2;
+  border-color: #fca5a5;
+  color: #dc2626;
+}
+.bm-mgr-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+@media (max-width: 520px) {
+  .bm-mgr-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .bm-mgr-actions {
+    justify-content: flex-end;
+  }
+  .bm-mgr-footer {
+    flex-wrap: wrap;
+  }
 }
 .bm-dispatch-table .col-seq {
   font-weight: 800;

@@ -3206,6 +3206,31 @@
     return name;
   }
 
+  function unassignDispatchBatchFromRecords(targetRecs) {
+    const recs = Array.isArray(targetRecs) ? targetRecs : [];
+    if (!recs.length) return;
+    recs.forEach(r => {
+      if (r) r.dispatchBatch = "";
+    });
+    if (!hasAnyDispatchedRecords()) {
+      if (state.activeFilters && state.activeFilters["派工批次"]) {
+        delete state.activeFilters["派工批次"];
+      }
+      _dispatchHideAssigned = false;
+    }
+    persistBatchRecordsToStorage();
+    renderBatchList();
+    updateFilterStatusUI();
+    if (state.activeFilters && state.activeFilters["派工批次"]) {
+      applyFilters();
+    } else {
+      updateBatchViewportCulling();
+    }
+    if (_dispatchSelectActive) {
+      syncDispatchBarUI();
+    }
+  }
+
   function clearDispatchBatchTags(specificBatchName = null) {
     const targetName = specificBatchName ? String(specificBatchName).trim() : null;
     (state.records || []).forEach(r => {
@@ -3514,6 +3539,7 @@
     wrap.querySelector("#bmDispatchMarkAssignedBtn")?.addEventListener("click", async () => {
       const recs = getDispatchSelectedRecords();
       if (!recs.length) return;
+      const assignedCnt = recs.filter(r => Boolean(r.dispatchBatch)).length;
       const defaultName = getNextAutoDispatchBatchName();
       let chosenName = null;
       if (window.GlobalModal && window.GlobalModal.show) {
@@ -3524,14 +3550,14 @@
             settled = true;
             resolve(v);
           };
-          window.GlobalModal.show({
+          const modalOpts = {
             title: `🏷️ 標記 ${recs.length} 只為已派工`,
             content: `
               <div style="font-size:13px;line-height:1.5;color:#334155;">
                 <label for="bmDispatchBatchNameInput">派工批號／名稱（最多 40 字）：</label>
                 <input id="bmDispatchBatchNameInput" type="text" maxlength="40" value="${escapeHtml(defaultName)}" placeholder="例：第1批、東區-阿明"
                   style="width:100%;margin-top:6px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;box-sizing:border-box;" />
-                <p style="margin:8px 0 0;font-size:11.5px;color:#64748b;">此標記僅供內業分批派工記錄，完全不影響現場已跑與相片；下次圈選可一鍵隱藏已派工點位。</p>
+                <p style="margin:8px 0 0;font-size:11.5px;color:#64748b;">此標記僅供內業分批派工記錄，完全不影響現場已跑與相片，亦不會刪除已傳出的分享連結。${assignedCnt > 0 ? `<br><strong style="color:#6d28d9;">目前選取中有 ${assignedCnt} 只已有派工標記，可改填新批號覆寫，或按「回復未派工」退回。</strong>` : ""}</p>
               </div>
             `,
             type: "confirm",
@@ -3542,7 +3568,12 @@
               done(val);
             },
             onCancel: () => done(null)
-          });
+          };
+          if (assignedCnt > 0) {
+            modalOpts.discardText = "↩️ 回復未派工";
+            modalOpts.onDiscard = () => done("__CLEAR__");
+          }
+          window.GlobalModal.show(modalOpts);
           setTimeout(() => {
             const inp = document.getElementById("bmDispatchBatchNameInput");
             if (inp) { inp.focus(); inp.select(); }
@@ -3553,6 +3584,12 @@
         if (res !== null) chosenName = res.trim() || defaultName;
       }
       if (chosenName === null) return;
+      if (chosenName === "__CLEAR__") {
+        unassignDispatchBatchFromRecords(recs);
+        renderDispatchSelectedListModal();
+        showToast(`↩️ 已將 ${assignedCnt} 只回復為「未派工」（不影響已跑與相片）`);
+        return;
+      }
       const savedName = assignDispatchBatchToRecords(recs, chosenName);
       renderDispatchSelectedListModal();
       showToast(`🏷️ 已將 ${recs.length} 只標記為「${savedName}」（不影響已跑與相片）`);
@@ -3637,6 +3674,181 @@
     }
     const modal = ensureDispatchListModalEl();
     renderDispatchSelectedListModal();
+    modal.hidden = false;
+  }
+
+  let _dispatchManagerModalEl = null;
+
+  function closeDispatchBatchManagerModal() {
+    if (_dispatchManagerModalEl) {
+      _dispatchManagerModalEl.hidden = true;
+    }
+  }
+
+  function getDispatchBatchSummaries() {
+    const byName = new Map();
+    let total = 0;
+    let assignedCount = 0;
+    (state.records || []).forEach(r => {
+      total++;
+      const name = String(r.dispatchBatch || "").trim();
+      if (!name) return;
+      assignedCount++;
+      if (!byName.has(name)) {
+        byName.set(name, { name, count: 0, inspectedCount: 0, pendingCount: 0 });
+      }
+      const g = byName.get(name);
+      g.count++;
+      if (r.inspected) g.inspectedCount++;
+      else g.pendingCount++;
+    });
+    const batches = Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name, "zh-Hant", { numeric: true }));
+    return {
+      total,
+      assignedCount,
+      unassignedCount: total - assignedCount,
+      batches
+    };
+  }
+
+  function applyQuickDispatchFilter(val) {
+    const targetVal = String(val || "").trim();
+    if (!targetVal) return;
+    state.activeFilters = { "派工批次": new Set([targetVal]) };
+    state.filterDisplayMode = "hide";
+    applyFilters();
+    closeDispatchBatchManagerModal();
+    setPanelOpen(true);
+    switchTab("list");
+    const matched = (state.records || []).filter(r => !r.filteredOut);
+    const map = getMap();
+    if (map && window.L) {
+      const coords = matched.filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lng)).map(r => [r.lat, r.lng]);
+      if (coords.length > 0) {
+        const bounds = L.latLngBounds(coords);
+        if (bounds.isValid()) {
+          map.fitBounds(bounds, { padding: [50, 50], maxZoom: 17 });
+        }
+      }
+    }
+    showToast(`👁️ 已篩選顯示「${targetVal}」（${matched.length} 只）`);
+  }
+
+  function ensureDispatchManagerModalEl() {
+    if (_dispatchManagerModalEl && document.body.contains(_dispatchManagerModalEl)) return _dispatchManagerModalEl;
+    const wrap = document.createElement("div");
+    wrap.id = "batchDispatchManagerModal";
+    wrap.className = "bm-dispatch-modal-backdrop";
+    wrap.hidden = true;
+    wrap.innerHTML = `
+      <div class="bm-dispatch-modal is-manager" role="dialog" aria-modal="true" aria-labelledby="bmMgrTitle">
+        <header class="bm-dispatch-modal-head bm-mgr-head">
+          <strong id="bmMgrTitle" class="bm-dispatch-modal-title">📋 派工批次管理（已派 <span id="bmMgrAssignedCnt">0</span> / 全 <span id="bmMgrTotalCnt">0</span> 只）</strong>
+          <button type="button" id="bmMgrCloseBtn" class="bm-dispatch-modal-close" aria-label="關閉管理視窗" title="關閉">×</button>
+        </header>
+        <p class="bm-mgr-hint">※ 僅為母清單內業分批註記（不影響現場已跑／相片，亦不會刪除已傳出的分享連結）。</p>
+        <div id="bmMgrListBody" class="bm-mgr-list"></div>
+        <footer class="bm-mgr-footer">
+          <button type="button" id="bmMgrViewUnassignedBtn" class="bm-mgr-btn is-unassigned">👁️ 只看未派工 (<span id="bmMgrUnassignedCnt">0</span>)</button>
+          <button type="button" id="bmMgrClearAllBtn" class="bm-mgr-btn is-danger-all">🧹 全部回復未派工</button>
+        </footer>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+
+    wrap.addEventListener("click", (e) => {
+      if (e.target === wrap) closeDispatchBatchManagerModal();
+    });
+    wrap.querySelector("#bmMgrCloseBtn")?.addEventListener("click", closeDispatchBatchManagerModal);
+
+    wrap.querySelector("#bmMgrListBody")?.addEventListener("click", (e) => {
+      const viewBtn = e.target.closest("[data-mgr-view-batch]");
+      if (viewBtn) {
+        applyQuickDispatchFilter(viewBtn.dataset.mgrViewBatch);
+        return;
+      }
+      const clearBtn = e.target.closest("[data-mgr-clear-batch]");
+      if (clearBtn) {
+        const name = clearBtn.dataset.mgrClearBatch;
+        const cnt = Number(clearBtn.dataset.mgrClearCount) || 0;
+        const msg = `確定將「${name}」（${cnt} 只）回復為「未派工」？（不會影響現場已跑、相片或已傳出的分享連結）`;
+        const doClearOne = () => {
+          clearDispatchBatchTags(name);
+          showToast(`↩️ 已將「${name}」回復為未派工`);
+          if (!hasAnyDispatchedRecords()) closeDispatchBatchManagerModal();
+          else renderDispatchBatchManagerModal();
+        };
+        if (window.GlobalModal && window.GlobalModal.confirm) {
+          window.GlobalModal.confirm(msg, doClearOne);
+        } else if (window.confirm(msg)) {
+          doClearOne();
+        }
+      }
+    });
+
+    wrap.querySelector("#bmMgrViewUnassignedBtn")?.addEventListener("click", () => {
+      applyQuickDispatchFilter("未派工");
+    });
+
+    wrap.querySelector("#bmMgrClearAllBtn")?.addEventListener("click", () => {
+      const msg = "確定清除本清單所有「派工批次」標記？（不會影響任何現場已跑狀態、相片或已傳出的分享連結）";
+      const doClearAll = () => {
+        clearDispatchBatchTags(null);
+        closeDispatchBatchManagerModal();
+        showToast("🧹 已清除全部派工批次標記");
+      };
+      if (window.GlobalModal && window.GlobalModal.confirm) {
+        window.GlobalModal.confirm(msg, doClearAll);
+      } else if (window.confirm(msg)) {
+        doClearAll();
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && _dispatchManagerModalEl && !_dispatchManagerModalEl.hidden) {
+        closeDispatchBatchManagerModal();
+      }
+    });
+
+    _dispatchManagerModalEl = wrap;
+    return wrap;
+  }
+
+  function renderDispatchBatchManagerModal() {
+    const modal = ensureDispatchManagerModalEl();
+    const { total, assignedCount, unassignedCount, batches } = getDispatchBatchSummaries();
+    const aEl = modal.querySelector("#bmMgrAssignedCnt");
+    const tEl = modal.querySelector("#bmMgrTotalCnt");
+    const uEl = modal.querySelector("#bmMgrUnassignedCnt");
+    const uBtn = modal.querySelector("#bmMgrViewUnassignedBtn");
+    const listBody = modal.querySelector("#bmMgrListBody");
+    if (aEl) aEl.textContent = String(assignedCount);
+    if (tEl) tEl.textContent = String(total);
+    if (uEl) uEl.textContent = String(unassignedCount);
+    if (uBtn) uBtn.hidden = unassignedCount === 0;
+    if (!listBody) return;
+    if (!batches.length) {
+      listBody.innerHTML = `<div class="bm-mgr-empty">目前沒有任何已標記派工的批號。</div>`;
+      return;
+    }
+    listBody.innerHTML = batches.map(b => `
+      <div class="bm-mgr-row">
+        <div class="bm-mgr-info">
+          <div class="bm-mgr-name">🏷️ ${escapeHtml(b.name)}</div>
+          <div class="bm-mgr-stats">共 <strong>${b.count}</strong> 只（待跑 ${b.pendingCount} · 已跑 ${b.inspectedCount}）</div>
+        </div>
+        <div class="bm-mgr-actions">
+          <button type="button" class="bm-mgr-btn is-view" data-mgr-view-batch="${escapeHtml(b.name)}">👁️ 看這批</button>
+          <button type="button" class="bm-mgr-btn is-undo" data-mgr-clear-batch="${escapeHtml(b.name)}" data-mgr-clear-count="${b.count}">↩️ 回復未派工</button>
+        </div>
+      </div>
+    `).join("");
+  }
+
+  function openDispatchBatchManagerModal() {
+    closeFilterDrawer();
+    const modal = ensureDispatchManagerModalEl();
+    renderDispatchBatchManagerModal();
     modal.hidden = false;
   }
 
@@ -4564,7 +4776,7 @@
               <span>🏷️</span> ${escapeHtml(dim.key)}
             </span>
             <div class="v2-filter-group-actions">
-              ${dim.key === "派工批次" ? `<button type="button" class="v2-filter-action-link is-danger" data-dim-action="clear-dispatch" data-dim-key="派工批次">🧹 清除標記</button>` : ""}
+              ${dim.key === "派工批次" ? `<button type="button" class="v2-filter-action-link is-manage" data-dim-action="manage-dispatch" data-dim-key="派工批次">📋 管理批號</button>` : ""}
               <button type="button" class="v2-filter-action-link" data-dim-action="all" data-dim-key="${escapeHtml(dim.key)}">全選</button>
               <button type="button" class="v2-filter-action-link" data-dim-action="none" data-dim-key="${escapeHtml(dim.key)}">全消</button>
             </div>
@@ -4648,6 +4860,10 @@
       btn.addEventListener("click", () => {
         const action = btn.dataset.dimAction;
         const key = btn.dataset.dimKey;
+        if (action === "manage-dispatch") {
+          openDispatchBatchManagerModal();
+          return;
+        }
         if (action === "clear-dispatch") {
           const msg = "確定清除本清單所有「派工批次」標記？（不會影響任何現場已跑狀態與相片）";
           const doClear = () => {
