@@ -4096,6 +4096,9 @@
 
   function enterBatchDispatchSelectMode(seedUids = null) {
     if (state.isReadOnlyShare || !state.records || !state.records.length) return;
+    if (typeof window.matchMedia === "function" && window.matchMedia("(max-width: 768px), (max-height: 520px) and (orientation: landscape)").matches) {
+      return;
+    }
     bindDispatchMapListeners();
     _dispatchSelectActive = true;
     _dispatchSelectedUids.clear();

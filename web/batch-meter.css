@@ -1908,6 +1908,16 @@
   }
 }
 
+/* 🟩 圈選派工功能僅開放電腦版，手機版（直向／橫向）隱藏 */
+@media (max-width: 768px), (max-height: 520px) and (orientation: landscape) {
+  #v2BatchMeterPanel #batchMapSelectBtn,
+  #bmShareOpenMapSelectBtn,
+  #bmShareEditMapSelectBtn,
+  #v2BatchDispatchBar {
+    display: none !important;
+  }
+}
+
 /* 已圈選清單預覽與匯出彈窗 */
 .bm-dispatch-modal-backdrop {
   position: fixed;
@@ -3478,9 +3488,6 @@
 }
 
 @media (max-width: 480px) {
-  #v2BatchMeterPanel #batchToggleDoneIcon {
-    display: none;
-  }
   #v2BatchMeterPanel .v2-batch-patrol-bar {
     padding: 4px 4px;
     gap: 2px;
