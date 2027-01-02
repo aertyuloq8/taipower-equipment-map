@@ -2503,7 +2503,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.84-tn";
+          verLink.textContent = "系統版本：v2.8.85-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -6182,6 +6182,9 @@ window.__appBooted = true;
               seqNo: r.seqNo,
               uid: r.uid,
               inspected: Boolean(r.inspected),
+              notFound: r.inspected ? false : Boolean(r.notFound),
+              notFoundNote: (r.notFound && !r.inspected) ? String(r.notFoundNote || "").trim().slice(0, 60) : "",
+              dispatchBatch: String(r.dispatchBatch || "").trim().slice(0, 40),
               custNo: r.custNo || "",
               addr: r.addr || "",
               pole: r.pole || "",
@@ -6620,7 +6623,9 @@ window.__appBooted = true;
               } else {
                 bookmarkMode = "merge";
                 if (type === "batch") {
-                  // 若為批次電表，雲端同步時更新本機對應記錄的 inspected 最新狀態
+                  // 批次電表無損合併（只進不退）：
+                  // 1) inspected 採聯集（絕不被舊檔「未跑」蓋回未跑）
+                  // 2) notFound / notFoundNote 與 dispatchBatch 保留已有值（電腦派工與手機現場進度互不覆蓋）
                   const downloadedMap = new Map();
                   downloaded.forEach(b => {
                     const k = b.uid || (b.custNo ? `c_${b.custNo}` : (b.addr ? `a_${b.addr}` : null));
@@ -6630,9 +6635,16 @@ window.__appBooted = true;
                     const k = b.uid || (b.custNo ? `c_${b.custNo}` : (b.addr ? `a_${b.addr}` : null));
                     if (k && downloadedMap.has(k)) {
                       const cloudRec = downloadedMap.get(k);
-                      if (cloudRec.inspected !== undefined) {
-                        b.inspected = Boolean(cloudRec.inspected);
-                      }
+                      const nextInsp = Boolean(b.inspected) || Boolean(cloudRec.inspected);
+                      const nextNf = nextInsp ? false : (Boolean(b.notFound) || Boolean(cloudRec.notFound));
+                      const localNote = String(b.notFoundNote || "").trim().slice(0, 60);
+                      const cloudNote = String(cloudRec.notFoundNote || "").trim().slice(0, 60);
+                      const localBatch = String(b.dispatchBatch || "").trim().slice(0, 40);
+                      const cloudBatch = String(cloudRec.dispatchBatch || "").trim().slice(0, 40);
+                      b.inspected = nextInsp;
+                      b.notFound = nextNf;
+                      b.notFoundNote = nextNf ? (cloudNote || localNote) : "";
+                      b.dispatchBatch = localBatch || cloudBatch;
                     }
                   });
                 }

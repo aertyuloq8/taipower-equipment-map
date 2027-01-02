@@ -5234,7 +5234,7 @@
 
     // 儲存至本地快取
     try {
-      localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
+      localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(getCleanRecords()));
     } catch {}
 
     // 自動隱藏底圖設備標籤，保持地圖清爽
@@ -10526,11 +10526,16 @@
         const merged = state.records.map(r => {
           const k = getKey(r);
           const match = incomingMap.get(k);
-          if (match && (match.inspected !== undefined || match.notFound !== undefined)) {
-            const nextInsp = match.inspected !== undefined ? Boolean(match.inspected) : Boolean(r.inspected);
-            const nextNf = nextInsp ? false : (match.notFound !== undefined ? Boolean(match.notFound) : Boolean(r.notFound));
-            const nextNote = nextNf ? String(match.notFoundNote !== undefined ? match.notFoundNote : (r.notFoundNote || "")).trim().slice(0, 60) : "";
-            return { ...r, inspected: nextInsp, notFound: nextNf, notFoundNote: nextNote };
+          if (match) {
+            const nextInsp = Boolean(r.inspected) || Boolean(match.inspected);
+            const nextNf = nextInsp ? false : (Boolean(r.notFound) || Boolean(match.notFound));
+            const localNote = String(r.notFoundNote || "").trim().slice(0, 60);
+            const matchNote = String(match.notFoundNote || "").trim().slice(0, 60);
+            const nextNote = nextNf ? (matchNote || localNote) : "";
+            const localBatch = String(r.dispatchBatch || "").trim().slice(0, 40);
+            const matchBatch = String(match.dispatchBatch || "").trim().slice(0, 40);
+            const nextBatch = localBatch || matchBatch;
+            return { ...r, inspected: nextInsp, notFound: nextNf, notFoundNote: nextNote, dispatchBatch: nextBatch };
           }
           return r;
         });
@@ -10557,7 +10562,7 @@
       _dispatchHideAssigned = false;
       updatePatrolFilterUI();
       clearQuickSearchInput(false);
-      localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
+      localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(getCleanRecords()));
       hideBackgroundPoleLabels();
       renderBatchMarkers();
       renderBatchList();
@@ -11165,7 +11170,7 @@
           state.activeFilters = {};
           _dispatchHideAssigned = false;
           clearQuickSearchInput(false);
-          localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
+          localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(getCleanRecords()));
           hideBackgroundPoleLabels();
           renderBatchMarkers();
           renderBatchList();
