@@ -41,7 +41,8 @@
   let addressBookmarkLayers = new Map();
   let addressSelectedIds = new Set();
   let addressLayerMasterVisible = true;
-  window.addEventListener("bookmarksRestored", () => {
+  window.addEventListener("bookmarksRestored", (e) => {
+    if (e?.detail?.type && e.detail.type !== "address") return;
     // Try IndexedDB first, fallback to localStorage
     if (window.__bookmarkDB) {
       window.__bookmarkDB.loadBookmarks("address").then(data => {

@@ -1684,6 +1684,7 @@ window.__appBooted = true;
           A: { label: "A:緊急", bg: "#dc2626" },
           B: { label: "B:一般", bg: "#d97706" },
           C: { label: "C:較輕", bg: "#059669" },
+          D: { label: "D:當場處理", bg: "#0284c7" },
         };
         const urgencyInfo = urgencyMap[urgencyRaw.charAt(0)] || urgencyMap.C;
         const folderPath = typeof getFullFolderPath === "function" && record.folderId
@@ -2503,7 +2504,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.88-tn";
+          verLink.textContent = "系統版本：v2.8.89-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -3490,6 +3491,9 @@ window.__appBooted = true;
       }
 
       function setPanelCollapsed(collapsed, options = {}) {
+        if (collapsed && inspectionPanel.classList.contains("is-collapsed")) {
+          return true;
+        }
         if (collapsed && !options.skipEditGuard && document.getElementById("panel")?.dataset.activeTab === "edit" && hasUnsavedEditChanges()) {
           confirmBeforeLeavingEdit(() => setPanelCollapsed(true, { skipEditGuard: true }));
           return false;
@@ -5123,7 +5127,7 @@ window.__appBooted = true;
           };
         },
         restoreBackup: async (file) => {
-          await processBackupImport(file, "");
+          return await processBackupImport(file, "", null, { skipConfirm: true });
         },
         mergeBackup: async (file) => {
           return await mergeZipBackup(file);
@@ -5170,7 +5174,7 @@ window.__appBooted = true;
           const record = await getAppDataRecord("tpSyncPreOverwriteSnapshot");
           if (!record?.value?.blob) throw new Error("沒有可還原的快照");
           const file = new File([record.value.blob], "覆蓋前快照.zip", { type: "application/zip" });
-          await processBackupImport(file, "");
+          await processBackupImport(file, "", null, { skipConfirm: true });
           return true;
         },
         confirm: (text) => new Promise(resolve => {
@@ -6682,6 +6686,18 @@ window.__appBooted = true;
                   existKeys.add(k);
                   return true;
                 });
+                if (type === "batch" && newItems.length > 0) {
+                  const usedSeqNos = new Set(currentBookmarks.map(b => Number(b.seqNo)).filter(n => Number.isFinite(n) && n > 0));
+                  let maxSeq = Math.max(0, ...usedSeqNos);
+                  newItems.forEach(item => {
+                    const n = Number(item.seqNo);
+                    if (!Number.isFinite(n) || n <= 0 || usedSeqNos.has(n)) {
+                      maxSeq += 1;
+                      item.seqNo = maxSeq;
+                    }
+                    usedSeqNos.add(Number(item.seqNo));
+                  });
+                }
                 bookmarkAdded = newItems.length;
                 mergedBookmarks = [...currentBookmarks, ...newItems];
               }
@@ -6717,9 +6733,9 @@ window.__appBooted = true;
               }));
             } else if (type === "address") {
               window.dispatchEvent(new CustomEvent("addressBookmarksRestored"));
-              window.dispatchEvent(new CustomEvent("bookmarksRestored"));
+              window.dispatchEvent(new CustomEvent("bookmarksRestored", { detail: { type: "address" } }));
             } else {
-              window.dispatchEvent(new CustomEvent("bookmarksRestored"));
+              window.dispatchEvent(new CustomEvent("bookmarksRestored", { detail: { type: type || "cadastre" } }));
             }
 
             GlobalModal.alert(`已成功還原「${cfg.label}」！<br>雲端備份共 <strong>${downloaded.length}</strong> 筆，` +
@@ -7231,7 +7247,6 @@ window.__appBooted = true;
         }
         let photoAdded = 0, photoSkipped = 0;
         for (const entry of imported.photoEntries || []) {
-          if (localPhotoIds.has(entry.id)) { photoSkipped++; continue; }
           if (await photoDbRequest("readonly", store => store.get(entry.id))) { photoSkipped++; continue; }
           await putPhotoBlob(entry.id, entry.blob);
           photoAdded++;
@@ -7478,17 +7493,27 @@ window.__appBooted = true;
         });
       }
 
-      async function processBackupImport(file, password = "", onProgress = null) {
+      async function processBackupImport(file, password = "", onProgress = null, options = {}) {
+        const skipConfirm = Boolean(options?.skipConfirm);
         let source = file;
         const encrypted = await isEncryptedBackupFile(file);
         if (encrypted) source = await decryptBackupFile(file, password);
         if (/\.zip$/i.test(file.name) || encrypted || file.type === "application/zip") {
           const imported = await importZipBackup(source, onProgress);
+          if (skipConfirm) {
+            return await restoreBackupData(imported.parsed, imported.photoEntries || [], true, {
+              cadastreBookmarks: imported.cadastreBookmarks,
+              addressBookmarks: imported.addressBookmarks,
+            });
+          }
           await confirmBackupRestore(file.name, imported, true);
           return;
         }
         const parsed = JSON.parse(await file.text());
         if (!Array.isArray(parsed.folders) || !Array.isArray(parsed.records)) throw new Error("格式錯誤");
+        if (skipConfirm) {
+          return await restoreBackupData(parsed, [], false);
+        }
         await confirmBackupRestore(file.name, {
           parsed,
           photoEntries: [],
@@ -7867,7 +7892,17 @@ window.__appBooted = true;
         }
       });
 
+      function syncRecordZoomClass() {
+        const container = map?.getContainer?.();
+        if (container) container.classList.toggle("is-low-zoom-records", map.getZoom() < 13);
+      }
+
       function updateRecordMarkers() {
+        if (typeof map !== "undefined" && map && !window.__recordZoomBound) {
+          window.__recordZoomBound = true;
+          map.on("zoomend", syncRecordZoomClass);
+        }
+        syncRecordZoomClass();
         recordsLayer.clearLayers();
         const visibleRecords = state.records.filter(r => !state.hiddenRecordFolders.has(r.folderId));
         for (const record of visibleRecords) {
@@ -7875,11 +7910,11 @@ window.__appBooted = true;
 
           const bgColor = record.needCorrection ? "#be185d" : getBadgeBgColor(icon);
 
-          // [修改] 移除 if 判斷，讓巡視紀錄的「標籤+圖示」永遠完整顯示！
+          // 巡視紀錄：高縮放顯示「標籤+圖示」，遠景 (zoom < 13) 隱藏文字標籤避免整團重疊
           const labelColor = colorForEquipmentName(record.name);
           const htmlContent = `
             <div style="display:flex; flex-direction:column; align-items:center; transform:translate(-50%, calc(-100% + 12px)); width:max-content;">
-              <span class="point-label-chip" style="--label-color:${labelColor}; margin-bottom:2px;">${escapeHtml(record.name || record.code)}</span>
+              <span class="point-label-chip saved-record-chip" style="--label-color:${labelColor}; margin-bottom:2px;">${escapeHtml(record.name || record.code)}</span>
               <div class="saved-badge-marker" style="background-color: ${bgColor};">${icon}</div>
             </div>`;
           const iconAnchor = [0, 0];
@@ -8303,12 +8338,24 @@ window.__appBooted = true;
         }
       }
       function placePrefixLabels(items) {
+        const z = map.getZoom();
+        let gridW = 72, gridH = 30, maxLabels = 400, minDx = 0, minDy = 0;
+        if (z <= 8) {
+          gridW = 136; gridH = 40; maxLabels = 12; minDx = 126; minDy = 34;
+        } else if (z <= 10) {
+          gridW = 120; gridH = 38; maxLabels = 45; minDx = 112; minDy = 32;
+        } else if (z <= 12) {
+          gridW = 96; gridH = 34; maxLabels = 140; minDx = 88; minDy = 30;
+        }
+        const sorted = [...items].sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
         const occupied = new Set(), output = [];
-        const gridW = map.getZoom() <= 10 ? 52 : 36, gridH = map.getZoom() <= 10 ? 28 : 20;
-        for (const item of items) {
+        for (const item of sorted) {
           const key = `${Math.floor(item.x / gridW)}:${Math.floor(item.y / gridH)}`;
-          if (occupied.has(key)) continue; occupied.add(key); output.push(item);
-          if (output.length >= 900) break;
+          if (occupied.has(key)) continue;
+          if (minDx > 0 && output.some(prev => Math.abs(item.x - prev.x) < minDx && Math.abs(item.y - prev.y) < minDy)) continue;
+          occupied.add(key);
+          output.push(item);
+          if (output.length >= maxLabels) break;
         }
         return output;
       }

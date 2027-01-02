@@ -2889,23 +2889,25 @@
       ? (state.records || [])
       : (state.records || []).filter(r => !r.filteredOut);
     const base = allUnfiltered.filter(r => matchesPatrolStatusFilter(r));
+    const visibleBase = (state.patrolStatusFilter === "all" && state.hideInspected !== false)
+      ? base.filter(r => !r.inspected || r._keepVisibleWhileEditing)
+      : base;
     let noCount = 0, hasCount = 0, todayCount = 0;
     base.forEach(r => {
       const cnt = r._photoCount || 0;
       if (cnt > 0) {
         hasCount++;
         if (r._hasTodayPhoto) todayCount++;
-      } else {
-        noCount++;
       }
     });
+    noCount = visibleBase.filter(r => (r._photoCount || 0) === 0).length;
     const nfCount = allUnfiltered.filter(r => r.notFound).length;
     const elAll = document.getElementById("batchPfAll");
     const elNo = document.getElementById("batchPfNo");
     const elHas = document.getElementById("batchPfHas");
     const elToday = document.getElementById("batchPfToday");
     const elNf = document.getElementById("batchPfNotFound");
-    if (elAll) elAll.textContent = String(base.length);
+    if (elAll) elAll.textContent = String(visibleBase.length);
     if (elNo) elNo.textContent = String(noCount);
     if (elHas) elHas.textContent = String(hasCount);
     if (elToday) elToday.textContent = String(todayCount);
@@ -5767,7 +5769,17 @@
         toggleDispatchMarkerGroup(marker);
       });
       marker.on("popupopen", () => {
-        if (_dispatchSelectActive) marker.closePopup();
+        if (_dispatchSelectActive) {
+          marker.closePopup();
+          return;
+        }
+        const activeItems = getActiveClusterItems(marker);
+        const activeKey = activeItems.map(i => i.r.uid).join(",");
+        if (marker._batchPopupAppliedKey !== activeKey) {
+          marker.setPopupContent(buildBatchMarkerPopupHtml(activeItems));
+          marker._batchPopupAppliedKey = activeKey;
+          refreshAllBatchPhotoSlots();
+        }
       });
 
       // 2. 地圖醒目標籤 Tooltip (同座標整合顯示，延遲至實際需顯示時再綁定)
@@ -10719,6 +10731,7 @@
         return;
       }
 
+      const rawUidPresence = parsed.map(r => Boolean(r && r.uid));
       const incoming = normalizeImportedRecords(parsed);
       let finalRecords = incoming;
       let mode = (modeOverride === "merge" || modeOverride === "replace") ? modeOverride : "replace";
@@ -10741,12 +10754,45 @@
       }
 
       if (mode === "merge") {
-        const getKey = (r) => r.uid || (r.custNo ? `c_${r.custNo}` : (r.addr ? `a_${r.addr}` : JSON.stringify(r)));
-        const incomingMap = new Map();
-        incoming.forEach(r => incomingMap.set(getKey(r), r));
+        const getMergeKey = (r, hadUid = true) => {
+          if (hadUid && r.uid) return `u_${r.uid}`;
+          const cn = String(r.custNo || "").replace(/\D+/g, "");
+          if (cn) return `c_${cn}`;
+          const addr = String(r.addr || "").trim();
+          const code = String(r.code || "").trim();
+          if (addr || code) return `ac_${addr}|${code}`;
+          return r.uid ? `u_${r.uid}` : JSON.stringify(r);
+        };
+        const findLocalMatch = (inc, hadUid) => {
+          if (hadUid && inc.uid) {
+            const byUid = state.records.find(r => r.uid === inc.uid);
+            if (byUid) return byUid;
+          }
+          const incCn = String(inc.custNo || "").replace(/\D+/g, "");
+          if (incCn) {
+            const byCn = state.records.find(r => String(r.custNo || "").replace(/\D+/g, "") === incCn);
+            if (byCn) return byCn;
+          }
+          const incAddr = String(inc.addr || "").trim();
+          const incCode = String(inc.code || "").trim();
+          if (incAddr || incCode) {
+            const byAc = state.records.find(r => String(r.addr || "").trim() === incAddr && String(r.code || "").trim() === incCode);
+            if (byAc) return byAc;
+          }
+          return null;
+        };
+        const matchedMap = new Map();
+        const newItems = [];
+        incoming.forEach((inc, i) => {
+          const match = findLocalMatch(inc, rawUidPresence[i]);
+          if (match) {
+            matchedMap.set(match.uid, inc);
+          } else {
+            newItems.push(inc);
+          }
+        });
         const merged = state.records.map(r => {
-          const k = getKey(r);
-          const match = incomingMap.get(k);
+          const match = matchedMap.get(r.uid);
           if (match) {
             const nextInsp = Boolean(r.inspected) || Boolean(match.inspected);
             const nextNf = nextInsp ? false : (Boolean(r.notFound) || Boolean(match.notFound));
@@ -10760,8 +10806,16 @@
           }
           return r;
         });
-        const existKeys = new Set(merged.map(getKey));
-        const newItems = incoming.filter(r => !existKeys.has(getKey(r)));
+        const usedSeqNos = new Set(merged.map(r => Number(r.seqNo)).filter(n => Number.isFinite(n) && n > 0));
+        let maxSeq = Math.max(0, ...usedSeqNos);
+        newItems.forEach(item => {
+          const n = Number(item.seqNo);
+          if (!Number.isFinite(n) || n <= 0 || usedSeqNos.has(n)) {
+            maxSeq += 1;
+            item.seqNo = maxSeq;
+          }
+          usedSeqNos.add(Number(item.seqNo));
+        });
         finalRecords = [...merged, ...newItems];
       } else if (window.BatchPhotoDB) {
         try {
@@ -11084,8 +11138,39 @@
     controls.fileBtn?.addEventListener("click", () => controls.fileInput?.click());
     controls.fileInput?.addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
+      e.target.value = "";
       if (!file) return;
+      const lowerName = String(file.name || "").toLowerCase();
+      const isTxt = lowerName.endsWith(".txt");
+      const isCsv = lowerName.endsWith(".csv");
       try {
+        if (isCsv || isTxt) {
+          const buf = await file.arrayBuffer();
+          const u8 = new Uint8Array(buf);
+          let decoded = "";
+          try {
+            decoded = new TextDecoder("utf-8", { fatal: true }).decode(u8);
+          } catch {
+            decoded = new TextDecoder("big5").decode(u8);
+          }
+          decoded = decoded.replace(/^\uFEFF/, "");
+          if (isTxt) {
+            if (controls.input) {
+              controls.input.value = decoded;
+              showToast(`成功讀取「${file.name}」，已填入輸入框！請點擊開始標記`);
+            }
+            return;
+          }
+          await ensureXLSX();
+          const workbook = XLSX.read(decoded, { type: "string" });
+          const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+          const tsv = XLSX.utils.sheet_to_csv(firstSheet, { FS: "\t" });
+          if (controls.input) {
+            controls.input.value = tsv;
+            showToast(`成功讀取「${file.name}」，已填入輸入框！請點擊開始標記`);
+          }
+          return;
+        }
         await ensureXLSX();
         const reader = new FileReader();
         reader.onload = evt => {
@@ -11768,14 +11853,17 @@
       if (Array.isArray(group) && group.length > 0) {
         const primaryRec = group[0].r;
         group.forEach(item => { item.r._clusterSize = group.length; });
+        marker._batchPopupAppliedKey = null;
         if (typeof marker.setPopupContent === "function") {
           marker.setPopupContent(buildBatchMarkerPopupHtml(group));
         }
         applyBatchMarkerClusterBadge(marker, true);
         updateRecordMarkerLabel(primaryRec);
         applyBatchMarkerDoneClass(marker, group.every(g => g.r.inspected), true, group.some(g => g.r.notFound));
+        refreshAllBatchPhotoSlots();
       } else {
         marker._batchClusterGroup = [];
+        marker._batchPopupAppliedKey = null;
         try { marker.closeTooltip?.(); } catch (e) {}
         try { marker.unbindTooltip?.(); } catch (e) {}
         try { marker.closePopup?.(); } catch (e) {}
@@ -11788,13 +11876,30 @@
     }
     removed.marker = null;
 
-    // 2. 局部移除抽屜卡片
+    // 2. 釋放 blob 縮圖並局部移除抽屜卡片與分頁快取
     const card = document.querySelector(`.v2-batch-item[data-meter-uid="${uid}"]`);
-    card?.remove();
+    if (card) {
+      card.querySelectorAll('img[src^="blob:"]').forEach(img => { try { URL.revokeObjectURL(img.src); } catch {} });
+      card.remove();
+    }
+    if (Array.isArray(_batchListFilteredItems)) {
+      const fIdx = _batchListFilteredItems.findIndex(it => it?.r?.uid === uid);
+      if (fIdx !== -1) {
+        _batchListFilteredItems.splice(fIdx, 1);
+        _batchListRenderedCount = Math.max(0, _batchListRenderedCount - 1);
+      }
+    }
+    if (_dispatchSelectedUids?.has?.(uid)) {
+      _dispatchSelectedUids.delete(uid);
+      if (_dispatchSelectActive) syncDispatchBarUI();
+    }
 
-    // 3. 局部移除地圖彈窗項目
+    // 3. 釋放彈窗 blob 並局部移除地圖彈窗項目
     const popupItem = document.querySelector(`.batch-popup-meter-item[data-popup-meter-uid="${uid}"]`);
-    popupItem?.remove();
+    if (popupItem) {
+      popupItem.querySelectorAll('img[src^="blob:"]').forEach(img => { try { URL.revokeObjectURL(img.src); } catch {} });
+      popupItem.remove();
+    }
     const remainingInPopup = document.querySelectorAll(".batch-popup-meter-item");
     if (!remainingInPopup || remainingInPopup.length === 0) {
       getMap()?.closePopup();
@@ -11805,8 +11910,9 @@
       try { window.BatchPhotoDB.deletePhotosForUid(uid); } catch (e) {}
     }
 
-    localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(getCleanRecords()));
+    persistBatchRecordsToStorage();
     updateSummaryBadges();
+    updateFilterStatusUI();
     updatePhotoFilterUI();
     updateBatchPhotoStorageStat();
     updateBatchLabelFabVisibility();
