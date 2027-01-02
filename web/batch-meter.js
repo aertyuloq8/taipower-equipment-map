@@ -2783,7 +2783,7 @@
     }
     const custFormatted = formatCustNo(r.custNo || "");
     const extraVals = r.extra && typeof r.extra === "object" ? Object.values(r.extra) : [];
-    const fields = [r.custNo, custFormatted, r.addr, r.code, r.pole, r.notFoundNote, ...extraVals];
+    const fields = [r.custNo, custFormatted, r.addr, r.code, r.pole, r.notFoundNote, r.dispatchBatch, ...extraVals];
     for (let i = 0; i < fields.length; i++) {
       const val = fields[i];
       if (val == null || val === "") continue;
@@ -2996,7 +2996,10 @@
     const group = marker?._batchClusterGroup;
     if (!group || !group.length) return false;
     const keepAllOnMap = state.filterDisplayMode === "highlight" && hasActiveConditionFilter();
-    const activeGroup = keepAllOnMap ? group : group.filter(item => !item.r.filteredOut);
+    let activeGroup = keepAllOnMap ? group : group.filter(item => !item.r.filteredOut);
+    if (_dispatchSelectActive && _dispatchHideAssigned) {
+      activeGroup = activeGroup.filter(item => !item.r.dispatchBatch);
+    }
     if (!activeGroup.length) return true;
     const hasOpenPopup = Boolean(marker.isPopupOpen && marker.isPopupOpen());
     const hasEditingHold = activeGroup.some(item => item.r._keepVisibleWhileEditing);
@@ -3150,6 +3153,7 @@
 
   // --- 分批派工：地圖拉框／連點選取模式 (方案 B，保留原始序號) ---
   let _dispatchSelectActive = false;
+  let _dispatchHideAssigned = false;
   const _dispatchSelectedUids = new Set();
   let _dispatchDrawMode = "box"; // "box" | "pan"
   let _dispatchBoxRectLayer = null;
@@ -3158,8 +3162,75 @@
   let _dispatchListenersBound = false;
   let _suppressNextMarkerClickUntil = 0;
 
+  function persistBatchRecordsToStorage() {
+    if (state.isReadOnlyShare) return;
+    try {
+      localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(getCleanRecords()));
+    } catch {}
+  }
+
+  function hasAnyDispatchedRecords() {
+    return !state.isReadOnlyShare && Boolean(state.records && state.records.some(r => Boolean(r.dispatchBatch)));
+  }
+
+  function getNextAutoDispatchBatchName() {
+    let maxN = 0;
+    (state.records || []).forEach(r => {
+      const m = String(r.dispatchBatch || "").trim().match(/^第(\d+)批$/);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxN) maxN = n;
+      }
+    });
+    return `第${maxN + 1}批`;
+  }
+
+  function assignDispatchBatchToRecords(targetRecs, rawName) {
+    const recs = Array.isArray(targetRecs) ? targetRecs : [];
+    const name = String(rawName || "").trim().slice(0, 40) || getNextAutoDispatchBatchName();
+    if (!recs.length) return name;
+    recs.forEach(r => {
+      if (r) r.dispatchBatch = name;
+    });
+    persistBatchRecordsToStorage();
+    renderBatchList();
+    updateFilterStatusUI();
+    if (state.activeFilters && state.activeFilters["派工批次"]) {
+      applyFilters();
+    } else {
+      updateBatchViewportCulling();
+    }
+    if (_dispatchSelectActive) {
+      syncDispatchBarUI();
+    }
+    return name;
+  }
+
+  function clearDispatchBatchTags(specificBatchName = null) {
+    const targetName = specificBatchName ? String(specificBatchName).trim() : null;
+    (state.records || []).forEach(r => {
+      if (!targetName || r.dispatchBatch === targetName) {
+        r.dispatchBatch = "";
+      }
+    });
+    if (state.activeFilters && state.activeFilters["派工批次"]) {
+      delete state.activeFilters["派工批次"];
+    }
+    if (!hasAnyDispatchedRecords()) {
+      _dispatchHideAssigned = false;
+    }
+    persistBatchRecordsToStorage();
+    applyFilters();
+    renderBatchList();
+    updateBatchViewportCulling();
+    if (_dispatchSelectActive) {
+      syncDispatchBarUI();
+    }
+  }
+
   function isRecordSelectableOnMap(r) {
     if (!r || !Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return false;
+    if (_dispatchSelectActive && _dispatchHideAssigned && r.dispatchBatch) return false;
     if (state.filterDisplayMode !== "highlight" && r.filteredOut) return false;
     if (!matchesPatrolStatusFilter(r)) return false;
     const pf = state.photoStatusFilter || "all";
@@ -3173,11 +3244,22 @@
 
   function applyBatchMarkerDispatchVisual(marker, isSelected, force = false) {
     if (!marker) return;
-    if (force || marker._batchDispatchSelected !== isSelected) {
+    const group = marker._batchClusterGroup || [];
+    const selectable = group.map(item => item.r).filter(isRecordSelectableOnMap);
+    const isAssignedDim = Boolean(
+      _dispatchSelectActive &&
+      !_dispatchHideAssigned &&
+      !isSelected &&
+      selectable.length > 0 &&
+      selectable.every(r => Boolean(r.dispatchBatch))
+    );
+    if (force || marker._batchDispatchSelected !== isSelected || marker._batchDispatchAssigned !== isAssignedDim) {
       const pin = marker.getElement()?.querySelector(".batch-marker-pin");
       if (pin) {
         pin.classList.toggle("is-dispatch-selected", isSelected);
+        pin.classList.toggle("is-dispatch-assigned", isAssignedDim);
         marker._batchDispatchSelected = isSelected;
+        marker._batchDispatchAssigned = isAssignedDim;
       }
       if (typeof marker.setZIndexOffset === "function") {
         const baseZ = Number(marker._batchFilterZOffset) || 0;
@@ -3373,6 +3455,7 @@
         <div class="bm-dispatch-modal-actions">
           <button type="button" id="bmDispatchCopyTsvBtn" class="bm-dispatch-act-btn is-copy">📋 複製貼 Excel</button>
           <button type="button" id="bmDispatchExportXlsxBtn" class="bm-dispatch-act-btn is-xlsx">📥 匯出 Excel (.xlsx)</button>
+          <button type="button" id="bmDispatchMarkAssignedBtn" class="bm-dispatch-act-btn is-mark">🏷️ 標記已派工</button>
           <button type="button" id="bmDispatchToShareBtn" class="bm-dispatch-act-btn is-share">🔗 分批分享連結</button>
         </div>
         <p class="bm-dispatch-modal-hint">複製格式保留原始匯入欄位與原序號，可直接到 Excel 按 <strong>Ctrl+V</strong> 貼上；點右側 <strong>✕</strong> 可單筆剔除。</p>
@@ -3428,6 +3511,53 @@
       exportToExcel(recs, { filenamePrefix: "圈選電表清單" });
     });
 
+    wrap.querySelector("#bmDispatchMarkAssignedBtn")?.addEventListener("click", async () => {
+      const recs = getDispatchSelectedRecords();
+      if (!recs.length) return;
+      const defaultName = getNextAutoDispatchBatchName();
+      let chosenName = null;
+      if (window.GlobalModal && window.GlobalModal.show) {
+        chosenName = await new Promise((resolve) => {
+          let settled = false;
+          const done = (v) => {
+            if (settled) return;
+            settled = true;
+            resolve(v);
+          };
+          window.GlobalModal.show({
+            title: `🏷️ 標記 ${recs.length} 只為已派工`,
+            content: `
+              <div style="font-size:13px;line-height:1.5;color:#334155;">
+                <label for="bmDispatchBatchNameInput">派工批號／名稱（最多 40 字）：</label>
+                <input id="bmDispatchBatchNameInput" type="text" maxlength="40" value="${escapeHtml(defaultName)}" placeholder="例：第1批、東區-阿明"
+                  style="width:100%;margin-top:6px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;box-sizing:border-box;" />
+                <p style="margin:8px 0 0;font-size:11.5px;color:#64748b;">此標記僅供內業分批派工記錄，完全不影響現場已跑與相片；下次圈選可一鍵隱藏已派工點位。</p>
+              </div>
+            `,
+            type: "confirm",
+            confirmText: "🏷️ 確定標記",
+            cancelText: "取消",
+            onConfirm: () => {
+              const val = document.getElementById("bmDispatchBatchNameInput")?.value?.trim() || defaultName;
+              done(val);
+            },
+            onCancel: () => done(null)
+          });
+          setTimeout(() => {
+            const inp = document.getElementById("bmDispatchBatchNameInput");
+            if (inp) { inp.focus(); inp.select(); }
+          }, 40);
+        });
+      } else {
+        const res = window.prompt(`將 ${recs.length} 只標記為已派工，請輸入批號／名稱：`, defaultName);
+        if (res !== null) chosenName = res.trim() || defaultName;
+      }
+      if (chosenName === null) return;
+      const savedName = assignDispatchBatchToRecords(recs, chosenName);
+      renderDispatchSelectedListModal();
+      showToast(`🏷️ 已將 ${recs.length} 只標記為「${savedName}」（不影響已跑與相片）`);
+    });
+
     wrap.querySelector("#bmDispatchToShareBtn")?.addEventListener("click", () => {
       const recs = getDispatchSelectedRecords();
       if (!recs.length) return;
@@ -3469,7 +3599,7 @@
     const showType = recs.some(r => Boolean(r.extra?.["型式"]));
     const rowsHtml = recs.map(r => `
       <tr>
-        <td class="col-seq">#${r.seqNo ?? ""}</td>
+        <td class="col-seq">#${r.seqNo ?? ""}${r.dispatchBatch ? `<span class="bm-dispatch-row-tag" title="派工批次：${escapeHtml(r.dispatchBatch)}">${escapeHtml(r.dispatchBatch)}</span>` : ""}</td>
         <td class="col-cust">${escapeHtml(formatCustNo(r.custNo) || r.custNo || "")}</td>
         ${showType ? `<td class="col-mini">${escapeHtml(r.extra?.["型式"] || "")}</td>` : ""}
         ${showTerm ? `<td class="col-mini">${escapeHtml(r.inspectTerm || r.extra?.["檢定期限"] || "")}</td>` : ""}
@@ -3520,6 +3650,7 @@
       <div class="v2-batch-dispatch-info">
         <span>🟩 地圖圈選｜已選 <strong id="bmDispatchCount">0</strong> 只</span>
         <span id="bmDispatchFilterPill" class="v2-batch-dispatch-filter-pill" hidden></span>
+        <button type="button" id="bmDispatchHideAssignedBtn" class="v2-batch-dispatch-hide-btn" hidden title="隱藏已標記派工的電表，只看尚未派工的點位">🙈 藏已派</button>
         <span class="v2-batch-dispatch-sub" id="bmDispatchHint">拖曳拉框累加，點圖標微調</span>
       </div>
       <div class="v2-batch-dispatch-btns">
@@ -3559,6 +3690,19 @@
       exitBatchDispatchSelectMode({ clearSelection: true });
       handleShareLinkClick({ preselectedUids: picked });
     });
+    el.querySelector("#bmDispatchHideAssignedBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      _dispatchHideAssigned = !_dispatchHideAssigned;
+      if (_dispatchHideAssigned) {
+        const assignedUids = new Set((state.records || []).filter(r => Boolean(r.dispatchBatch)).map(r => r.uid));
+        for (const uid of Array.from(_dispatchSelectedUids)) {
+          if (assignedUids.has(uid)) _dispatchSelectedUids.delete(uid);
+        }
+      }
+      syncDispatchBarUI();
+      updateBatchViewportCulling();
+      showToast(_dispatchHideAssigned ? "🙈 已隱藏已派工電表，目前僅顯示尚未派工點位" : "👁️ 已顯示全部電表（含已派工）");
+    });
     el.querySelector("#bmDispatchExitBtn")?.addEventListener("click", (e) => {
       e.stopPropagation();
       exitBatchDispatchSelectMode({ clearSelection: true });
@@ -3580,7 +3724,19 @@
     const panBtn = bar.querySelector("#bmDispatchPanBtn");
     const hintEl = bar.querySelector("#bmDispatchHint");
     const filterPillEl = bar.querySelector("#bmDispatchFilterPill");
+    const hideAssignedBtn = bar.querySelector("#bmDispatchHideAssignedBtn");
     if (countEl) countEl.textContent = String(count);
+    if (hideAssignedBtn) {
+      const hasAssigned = hasAnyDispatchedRecords();
+      if (!hasAssigned) {
+        _dispatchHideAssigned = false;
+        hideAssignedBtn.hidden = true;
+      } else {
+        hideAssignedBtn.hidden = false;
+        hideAssignedBtn.classList.toggle("is-active", _dispatchHideAssigned);
+        hideAssignedBtn.textContent = _dispatchHideAssigned ? "👁️ 僅未派" : "🙈 藏已派";
+      }
+    }
     if (filterPillEl) {
       const pillInfo = getDispatchFilterPillInfo();
       if (pillInfo) {
@@ -4119,6 +4275,14 @@
         valMap.set(v, (valMap.get(v) || 0) + 1);
       }
     });
+    if (hasAnyDispatchedRecords()) {
+      const dMap = new Map();
+      state.records.forEach(r => {
+        const dv = String(r.dispatchBatch || "").trim() || "未派工";
+        dMap.set(dv, (dMap.get(dv) || 0) + 1);
+      });
+      candidates.set("派工批次", dMap);
+    }
     return candidates;
   }
 
@@ -4126,15 +4290,20 @@
   function getFilterableDimensions() {
     if (!state.records || !state.records.length) return [];
     const candidates = collectFilterDimensionCandidates();
-    const priorityKeys = ["型式", "契約", "相別", "定位型態", "檢定期限", "土木設備", "桿名", "營業區"];
+    const priorityKeys = ["派工批次", "型式", "契約", "相別", "定位型態", "檢定期限", "土木設備", "桿名", "營業區"];
 
     const list = [];
     for (const [key, valMap] of candidates.entries()) {
-      // 只要相異值數量 >= 2 且 <= 40（適合勾選，且不超過清單總數）
-      if (valMap.size >= 2 && valMap.size <= 40 && valMap.size <= state.records.length) {
+      // 只要相異值數量 >= 2 且 <= 40（派工批次於有標記時即使 1 種亦顯示）
+      const minVals = key === "派工批次" ? 1 : 2;
+      if (valMap.size >= minVals && valMap.size <= 40 && valMap.size <= state.records.length) {
         const sortedValues = Array.from(valMap.entries()).map(([val, count]) => ({ val, count }));
-        // 數字或字串自然排序
+        // 數字或字串自然排序（派工批次固定將「未派工」置頂）
         sortedValues.sort((a, b) => {
+          if (key === "派工批次") {
+            if (a.val === "未派工") return -1;
+            if (b.val === "未派工") return 1;
+          }
           const numA = Number(a.val), numB = Number(b.val);
           if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
           return String(a.val).localeCompare(String(b.val), "zh-Hant");
@@ -4177,7 +4346,9 @@
     if (!filters) return true;
     for (const [key, selectedSet] of Object.entries(filters)) {
       if (!selectedSet || !(selectedSet instanceof Set)) continue;
-      const val = String(r.extra?.[key] || "").trim();
+      const val = key === "派工批次"
+        ? (String(r.dispatchBatch || "").trim() || "未派工")
+        : String(r.extra?.[key] || "").trim();
       if (!selectedSet.has(val)) {
         return false;
       }
@@ -4393,6 +4564,7 @@
               <span>🏷️</span> ${escapeHtml(dim.key)}
             </span>
             <div class="v2-filter-group-actions">
+              ${dim.key === "派工批次" ? `<button type="button" class="v2-filter-action-link is-danger" data-dim-action="clear-dispatch" data-dim-key="派工批次">🧹 清除標記</button>` : ""}
               <button type="button" class="v2-filter-action-link" data-dim-action="all" data-dim-key="${escapeHtml(dim.key)}">全選</button>
               <button type="button" class="v2-filter-action-link" data-dim-action="none" data-dim-key="${escapeHtml(dim.key)}">全消</button>
             </div>
@@ -4476,6 +4648,21 @@
       btn.addEventListener("click", () => {
         const action = btn.dataset.dimAction;
         const key = btn.dataset.dimKey;
+        if (action === "clear-dispatch") {
+          const msg = "確定清除本清單所有「派工批次」標記？（不會影響任何現場已跑狀態與相片）";
+          const doClear = () => {
+            clearDispatchBatchTags(null);
+            showToast("🧹 已清除全部派工批次標記");
+          };
+          if (window.GlobalModal && window.GlobalModal.confirm) {
+            closeFilterDrawer();
+            window.GlobalModal.confirm(msg, doClear);
+          } else if (window.confirm(msg)) {
+            closeFilterDrawer();
+            doClear();
+          }
+          return;
+        }
         const dim = dims.find(d => d.key === key);
         if (!dim) return;
 
@@ -5509,7 +5696,7 @@
       <div class="${cls}" data-meter-idx="${idx}" data-meter-uid="${escapeHtml(r.uid)}" data-card-hydrated="${shouldHydrate ? '1' : '0'}">
         <div class="v2-batch-item-title">
           <span class="v2-batch-item-title-text">
-            ${isFilterHighlight ? '<span class="v2-batch-badge-filter-match">✨ 符合</span>' : ''}${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}${r.notFound ? '<span class="v2-batch-badge-not-found">❓ 找不到</span>' : ''}#${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
+            ${isFilterHighlight ? '<span class="v2-batch-badge-filter-match">✨ 符合</span>' : ''}${r.inspected ? '<span class="v2-batch-badge-inspected">✓ 已跑</span>' : ''}${r.notFound ? '<span class="v2-batch-badge-not-found">❓ 找不到</span>' : ''}${(!state.isReadOnlyShare && r.dispatchBatch) ? `<span class="v2-batch-badge-dispatch" title="派工批次：${escapeHtml(r.dispatchBatch)}">🏷️ ${escapeHtml(r.dispatchBatch)}</span>` : ''}#${r.seqNo} ${escapeHtml(r.addr || r.code || formattedCustNo)}
           </span>
           <div class="v2-batch-compact-actions">
             <button type="button" class="batch-compact-act-btn is-photo ${photoCnt > 0 ? 'has-photos' : ''}" data-compact-photo-uid="${escapeHtml(r.uid)}" onclick="event.stopPropagation(); window.__triggerBatchPhoto?.('${escapeHtml(r.uid)}');" title="現場拍照">📷${photoCnt > 0 ? photoCnt : ''}</button>
@@ -10006,8 +10193,10 @@
       });
       const extraKeyList = Array.from(allExtraKeys);
 
+      const includeDispatchCol = targetRecords.some(r => Boolean(r.dispatchBatch));
       const headerRow = [
         "編號", "電號", "用電地址", "土木設備(桿名)", "圖號座標", "電表表號", "檢定期限", "定位型態", "巡檢狀態", "找不到備註",
+        ...(includeDispatchCol ? ["派工批次"] : []),
         ...extraKeyList,
         "緯度(Lat)", "經度(Lng)", "Google導航網址"
       ];
@@ -10024,7 +10213,8 @@
           r.inspectTerm || "",
           r.locLabel || "",
           r.notFound ? "找不到" : (r.inspected ? "已巡檢(已跑)" : "待巡檢"),
-          r.notFound ? (r.notFoundNote || "") : ""
+          r.notFound ? (r.notFoundNote || "") : "",
+          ...(includeDispatchCol ? [r.dispatchBatch || ""] : [])
         ];
         extraKeyList.forEach(k => {
           row.push(r.extra?.[k] || "");
@@ -10062,6 +10252,7 @@
       r.inspected = Boolean(r.inspected);
       r.notFound = r.inspected ? false : Boolean(r.notFound);
       r.notFoundNote = r.notFound ? String(r.notFoundNote || "").trim().slice(0, 60) : "";
+      r.dispatchBatch = String(r.dispatchBatch || "").trim().slice(0, 40);
       if (!r.addr && (r.address || r.fullAddress || r.rawAddress || r.name || r.title)) {
         r.addr = r.address || r.fullAddress || r.rawAddress || r.name || r.title;
       }
@@ -10103,6 +10294,7 @@
       inspected: Boolean(r.inspected),
       notFound: r.inspected ? false : Boolean(r.notFound),
       notFoundNote: (r.notFound && !r.inspected) ? String(r.notFoundNote || "").trim().slice(0, 60) : "",
+      dispatchBatch: String(r.dispatchBatch || "").trim().slice(0, 40),
       custNo: r.custNo || "",
       addr: r.addr || "",
       pole: r.pole || "",
@@ -10362,6 +10554,7 @@
       state.activeFilters = {};
       state.patrolStatusFilter = "all";
       state.photoStatusFilter = "all";
+      _dispatchHideAssigned = false;
       updatePatrolFilterUI();
       clearQuickSearchInput(false);
       localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
@@ -10500,6 +10693,7 @@
     state.activeFilters = {};
     state.patrolStatusFilter = "all";
     state.photoStatusFilter = "all";
+    _dispatchHideAssigned = false;
     updatePatrolFilterUI();
     clearQuickSearchInput(false);
     updateFilterStatusUI(0);
@@ -10969,6 +11163,7 @@
         if (Array.isArray(saved) && saved.length > 0) {
           state.records = normalizeImportedRecords(saved);
           state.activeFilters = {};
+          _dispatchHideAssigned = false;
           clearQuickSearchInput(false);
           localStorage.setItem("tp_batch_meter_bookmarks_v1", JSON.stringify(state.records));
           hideBackgroundPoleLabels();
@@ -11840,6 +12035,8 @@
     const scopes = getShareScopeCandidates(preselectedUids);
     const defaultScope = scopes.hasCustom ? "custom" : "all";
     const currentPreset = buildSharePresetFilter();
+    const nextAutoBatch = getNextAutoDispatchBatchName();
+    const defaultMarkChecked = defaultScope !== "all";
 
     const getRangeRecords = (startVal, endVal) => {
       const s = Number(startVal);
@@ -11964,6 +12161,13 @@
                   <span id="bmShareResetSubText" style="color:#047857;">目前選取範圍已有 ${initialDone} / ${initialRecs.length} 戶為已跑；勾選後同仁點開會看見完整 ${initialRecs.length} 戶待跑，不影響您本機進度。</span>
                 </span>
               </label>
+              <label id="bmShareMarkDispatchWrap" style="display:flex;align-items:flex-start;gap:8px;margin-top:8px;padding:8px 10px;background:#f5f3ff;border:1px solid #c4b5fd;border-radius:6px;cursor:pointer;font-size:12px;color:#5b21b6;">
+                <input id="bmShareMarkDispatchChk" type="checkbox" ${defaultMarkChecked ? "checked" : ""} style="margin-top:2px;flex-shrink:0;" />
+                <span>
+                  <strong id="bmShareMarkDispatchLabel">🏷️ 同時在母清單標記為已派工（批號：${escapeHtml(nextAutoBatch)}）</strong><br>
+                  <span style="color:#6d28d9;">獨立記錄於母清單，完全不影響現場已跑與相片；下次圈選可一鍵隱藏已派工點位。</span>
+                </span>
+              </label>
               ${presetFilterOptionHtml}
             </div>
           `,
@@ -11974,12 +12178,15 @@
             const titleVal = document.getElementById("bmShareTitleInput")?.value?.trim() || "";
             const resetVal = Boolean(document.getElementById("bmShareResetInspectedChk")?.checked);
             const includeFilter = Boolean(document.getElementById("bmShareIncludeFilterChk")?.checked);
+            const markDispatched = Boolean(document.getElementById("bmShareMarkDispatchChk")?.checked);
             const sel = getCurrentSelection();
             const hasMixedFilter = sel.recs.some(r => !r.filteredOut) && sel.recs.some(r => r.filteredOut);
             finish({
               ok: true,
               shareTitle: titleVal,
               resetInspected: resetVal,
+              markDispatched,
+              dispatchBatchName: titleVal || nextAutoBatch,
               recs: sel.recs,
               scopeLabel: sel.label,
               presetFilter: (currentPreset && sel.scope !== "filtered" && includeFilter && hasMixedFilter)
@@ -11997,7 +12204,19 @@
           const resetSub = document.getElementById("bmShareResetSubText");
           const presetWrap = document.getElementById("bmSharePresetFilterWrap");
           const presetChk = document.getElementById("bmShareIncludeFilterChk");
+          const markChk = document.getElementById("bmShareMarkDispatchChk");
+          const markLabel = document.getElementById("bmShareMarkDispatchLabel");
+          const titleInp = document.getElementById("bmShareTitleInput");
           const gmConfirm = document.getElementById("gmConfirmBtn");
+          let markChkTouched = false;
+
+          const syncMarkDispatchLabel = () => {
+            if (!markLabel) return;
+            const bn = titleInp?.value?.trim() || nextAutoBatch;
+            markLabel.textContent = `🏷️ 同時在母清單標記為已派工（批號：${bn}）`;
+          };
+          markChk?.addEventListener("change", () => { markChkTouched = true; });
+          titleInp?.addEventListener("input", syncMarkDispatchLabel);
 
           const syncModalScopeUI = () => {
             document.querySelectorAll(".bm-share-scope-opt").forEach(lbl => {
@@ -12023,6 +12242,10 @@
               presetWrap.style.display = hidePreset ? "none" : "flex";
               if (hidePreset && presetChk) presetChk.checked = false;
             }
+            if (!markChkTouched && markChk) {
+              markChk.checked = sel.scope !== "all";
+            }
+            syncMarkDispatchLabel();
           };
 
           document.querySelectorAll('input[name="bmShareScope"]').forEach(el => {
@@ -12061,6 +12284,9 @@
       if (!modalRes.recs || !modalRes.recs.length) {
         showToast("所選範圍內沒有符合的電表，請調整範圍後再試", "dup");
         return;
+      }
+      if (modalRes.markDispatched) {
+        assignDispatchBatchToRecords(modalRes.recs, modalRes.dispatchBatchName);
       }
       shareOpts = {
         shareTitle: modalRes.shareTitle,
