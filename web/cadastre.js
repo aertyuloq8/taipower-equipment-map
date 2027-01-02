@@ -1961,6 +1961,18 @@
         }
       });
     });
+    function isOverlayMatchingBookmark(bm) {
+      if (!bm || !currentCadastreData) return false;
+      const bmCity = bm.cityCode || fixedCityCode;
+      const curCity = currentCadastreData.city?.code || fixedCityCode;
+      const bmTown = bm.townCode || "";
+      const curTown = currentCadastreData.town?.code || "";
+      const bmSec = bm.section || "";
+      const curSec = currentCadastreData.section?.code || "";
+      const bmNum = String(bm.number || "");
+      const curNum = String(currentCadastreData.number || "");
+      return bmCity === curCity && bmTown === curTown && bmSec === curSec && bmNum === curNum;
+    }
     const cadastreListEl = document.getElementById("v2CadastreBookmarks");
     cadastreListEl?.addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-cadastre-action]");
@@ -1980,6 +1992,7 @@
           cadastreSelectedIds.delete(id);
           saveCadastreBookmarks();
           renderCadastreBookmarks();
+          if (isOverlayMatchingBookmark(bm)) clearOverlay({ keepStatus: true });
         }
         return;
       }
@@ -2070,6 +2083,7 @@
         cadastreSelectedIds.delete(id);
         saveCadastreBookmarks();
         renderCadastreBookmarks();
+        if (isOverlayMatchingBookmark(bm)) clearOverlay({ keepStatus: true });
         showToast(`已移除收藏：${label}`);
       };
       if (window.GlobalModal?.confirm) {
@@ -2095,10 +2109,12 @@
     });
     document.getElementById("v2CadastreBookmarksDelete")?.addEventListener("click", () => {
       if (!cadastreSelectedIds.size) return;
+      const removedList = cadastreBookmarks.filter(b => cadastreSelectedIds.has(b.id));
       cadastreBookmarks = cadastreBookmarks.filter(b => !cadastreSelectedIds.has(b.id));
       cadastreSelectedIds.clear();
       saveCadastreBookmarks();
       renderCadastreBookmarks();
+      if (removedList.some(isOverlayMatchingBookmark)) clearOverlay({ keepStatus: true });
     });
     document.getElementById("v2CadastreDriveUpload")?.addEventListener("click", () => {
       window.__bookmarkDrive?.upload("cadastre");

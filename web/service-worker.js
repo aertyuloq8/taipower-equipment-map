@@ -1,4 +1,4 @@
-const CACHE_NAME = "equipment-map-photo-edition-r136";
+const CACHE_NAME = "equipment-map-photo-edition-r137";
 const DATA_CACHE_NAME = "equipment-map-data-v1";
 const TILE_CACHE_NAME = "equipment-map-tiles-v1";
 const TILE_CACHE_MAX = 5000;
@@ -13,6 +13,7 @@ const STATIC_ASSETS = [
   "./cadastre.js",
   "./cadastre.css",
   "./address-search.js",
+  "./panel-mutex.js",
   "./sync.js",
   "./batch-meter.js",
   "./batch-meter.css",
@@ -43,7 +44,6 @@ self.addEventListener("install", (event) => {
           console.warn("離線資源快取失敗：", asset, error);
         }))
       ))
-      .then(() => self.skipWaiting())
   );
 });
 
@@ -72,6 +72,7 @@ self.addEventListener("fetch", (event) => {
   const isDropdownData = /\/cadastral-dropdowns-tw\.json$/.test(url.pathname);
   const isCadastreAsset = /\/cadastre(-config)?\.(js|css)$/.test(url.pathname);
   const isSyncAsset = /\/sync\.js$/.test(url.pathname);
+  const isCoreHelperAsset = /\/(panel-mutex|address-search)\.js$/.test(url.pathname);
   const isBatchAsset = /\/(batch-meter\.(js|css)|batch-photo-db\.js|map-markers-hub\.js)$/.test(url.pathname);
   const isArchiveWorker = /\/archive-worker\.js$/.test(url.pathname);
   const isRemoteAsset = REMOTE_ASSETS.some(asset => asset === request.url);
@@ -79,7 +80,7 @@ self.addEventListener("fetch", (event) => {
   // 本站 src 下的程式檔（main.js / modules / utils / styles）：SWR——有快取直接用、
   // 背景更新供下次載入，離線也能開 App；跨站 JSONP（GAS）不受影響（非同源）
   const isSrcAsset = url.origin === self.location.origin && /\/src\/.+\.(js|css)$/.test(url.pathname);
-  if (!isV2Navigation && !isMetaData && !isPointsData && !isDropdownData && !isCadastreAsset && !isSyncAsset && !isBatchAsset && !isArchiveWorker && !isRemoteAsset && !isTileRequest && !isSrcAsset) return;
+  if (!isV2Navigation && !isMetaData && !isPointsData && !isDropdownData && !isCadastreAsset && !isSyncAsset && !isCoreHelperAsset && !isBatchAsset && !isArchiveWorker && !isRemoteAsset && !isTileRequest && !isSrcAsset) return;
 
   // stale-while-revalidate：快取命中立刻回傳 + 背景更新；未命中則等網路並寫入快取
   const staleWhileRevalidate = (req) => caches.open(CACHE_NAME).then(cache => cache.match(req, { ignoreSearch: true }).then(cached => {
@@ -128,7 +129,7 @@ self.addEventListener("fetch", (event) => {
             .catch(() => caches.open(DATA_CACHE_NAME)
               .then(cache => cache.match(request, { ignoreSearch: true }))
               .then(cached => cached || caches.match(request, { ignoreSearch: true })))
-        : (isMetaData || isDropdownData || isCadastreAsset || isSyncAsset || isBatchAsset || isArchiveWorker)
+        : (isMetaData || isDropdownData || isCadastreAsset || isSyncAsset || isCoreHelperAsset || isBatchAsset || isArchiveWorker)
         ? fetch(request, { cache: "no-store" })
             .then((response) => {
               if (response.ok) {

@@ -2114,7 +2114,7 @@
   function parseBatchInputText(text) {
     if (!text || typeof text !== "string") return [];
 
-    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
+    const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
     if (!lines.length) return [];
 
     const firstLine = lines[0];
@@ -2123,7 +2123,7 @@
 
     const rows = lines.map(l => {
       if (delimiter instanceof RegExp) {
-        return l.split(delimiter);
+        return l.trim().split(delimiter);
       }
       return l.split(delimiter).map(c => c.trim().replace(/^["']|["']$/g, ""));
     });
@@ -3209,6 +3209,7 @@
   function unassignDispatchBatchFromRecords(targetRecs) {
     const recs = Array.isArray(targetRecs) ? targetRecs : [];
     if (!recs.length) return;
+    const hadDispatchFilter = Boolean(state.activeFilters && state.activeFilters["派工批次"]);
     recs.forEach(r => {
       if (r) r.dispatchBatch = "";
     });
@@ -3221,7 +3222,7 @@
     persistBatchRecordsToStorage();
     renderBatchList();
     updateFilterStatusUI();
-    if (state.activeFilters && state.activeFilters["派工批次"]) {
+    if (hadDispatchFilter) {
       applyFilters();
     } else {
       updateBatchViewportCulling();
@@ -3259,9 +3260,9 @@
     if (state.filterDisplayMode !== "highlight" && r.filteredOut) return false;
     if (!matchesPatrolStatusFilter(r)) return false;
     const pf = state.photoStatusFilter || "all";
-    if (pf === "has_photo" && (r._photoCount || 0) === 0) return false;
-    if (pf === "today_photo" && !r._hasTodayPhoto) return false;
-    if (pf === "not_found" && !r.notFound) return false;
+    if (pf === "has_photo") return (r._photoCount || 0) > 0;
+    if (pf === "today_photo") return Boolean(r._hasTodayPhoto);
+    if (pf === "not_found") return Boolean(r.notFound);
     if (pf === "no_photo" && ((r._photoCount || 0) > 0 || (state.patrolStatusFilter === "all" && state.hideInspected !== false && r.inspected))) return false;
     if (state.patrolStatusFilter === "all" && state.hideInspected !== false && r.inspected && !r._keepVisibleWhileEditing && !r._tempInspectPeek) return false;
     return true;
@@ -7203,6 +7204,7 @@
     }
 
     return {
+      sourceRecords: baseRecords,
       records: filteredRecords,
       photosByUid: filteredPhotosByUid,
       totalPhotos,
@@ -7904,7 +7906,7 @@
     const csvContent = "\uFEFF" + photoCsvRows.map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
     zip.file("現場相片明細清單.csv", csvContent, { compression: "DEFLATE", compressionOptions: { level: 6 } });
 
-    const notFoundRecs = (state.records || []).filter(r => r.notFound);
+    const notFoundRecs = (filtered.sourceRecords || filtered.records || []).filter(r => r.notFound);
     if (notFoundRecs.length > 0) {
       const nfRows = [
         ["編號", "電號", "用電地址", "土木設備", "圖號座標", "找不到備註"],
@@ -12509,16 +12511,15 @@
         showToast("所選範圍內沒有符合的電表，請調整範圍後再試", "dup");
         return;
       }
-      if (modalRes.markDispatched) {
-        assignDispatchBatchToRecords(modalRes.recs, modalRes.dispatchBatchName);
-      }
       shareOpts = {
         shareTitle: modalRes.shareTitle,
         resetInspected: modalRes.resetInspected,
         presetFilter: modalRes.presetFilter,
         records: toCleanShareRecordList(modalRes.recs),
         recordUids: modalRes.recs.map(r => r.uid),
-        scopeLabel: modalRes.scopeLabel || ""
+        scopeLabel: modalRes.scopeLabel || "",
+        markDispatched: Boolean(modalRes.markDispatched),
+        dispatchBatchName: modalRes.dispatchBatchName || ""
       };
     }
 
@@ -12528,6 +12529,15 @@
       generateDirectHashShareLink(shareOpts);
     }
   }
+
+  // 僅在分享上傳或壓縮成功後，才回寫派工批號（避免使用者取消 OAuth 或失敗時提前標記）
+  window.__markBatchDispatchedByUids = function(uids, batchName = "") {
+    if (!Array.isArray(uids) || !uids.length) return "";
+    const uidSet = new Set(uids.map(String));
+    const recs = (state.records || []).filter(r => uidSet.has(String(r.uid)));
+    if (!recs.length) return "";
+    return assignDispatchBatchToRecords(recs, batchName);
+  };
 
   // Google Drive 上傳成功後調用此展示分享彈窗
   window.__showBatchShareModal = async function(targetUrl, count, fileName, shareTitle = "") {
@@ -12580,6 +12590,9 @@
         : compact;
       const b64 = await compressShareData(payloadToCompress);
       const longUrl = `${location.origin}${location.pathname}#share=${b64}`;
+      if (options?.markDispatched && Array.isArray(options?.recordUids) && options.recordUids.length && typeof window.__markBatchDispatchedByUids === "function") {
+        window.__markBatchDispatchedByUids(options.recordUids, options.dispatchBatchName || "");
+      }
       const shortUrl = await createShortUrl(longUrl);
       const isShort = Boolean(shortUrl && shortUrl !== longUrl);
 

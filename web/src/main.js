@@ -2503,7 +2503,7 @@ window.__appBooted = true;
           const verLink = document.createElement("a");
           verLink.id = "systemVersionLink";
           verLink.href = "javascript:void(0)";
-          verLink.textContent = "系統版本：v2.8.87-tn";
+          verLink.textContent = "系統版本：v2.8.88-tn";
           verLink.style.cssText = "color:#0f766e; font-size:11px; font-weight:700; text-decoration:none; cursor:pointer;";
           verLink.title = "點擊切換至【全台土木設備分布地圖】";
           verLink.addEventListener("click", (e) => {
@@ -3457,9 +3457,9 @@ window.__appBooted = true;
               try { localStorage.setItem(LAST_SAVE_DATE_KEY, today); } catch {}
             },
             onDiscard: () => {
-              const optionsHtml = getFolderOptionsHtml(state.lastFolderId);
+              const optionsHtml = getFolderOptionsHtml(state.lastFolderId, null, false, false);
               GlobalModal.select("選擇資料夾", "請選擇要使用的資料夾：", optionsHtml, (selectedValue) => {
-                if (selectedValue) {
+                if (selectedValue && selectedValue !== "__CREATE_NEW__") {
                   state.lastFolderId = selectedValue;
                   saveToLocalStorage();
                   const sel = document.getElementById("sidebar-folder");
@@ -3638,7 +3638,7 @@ window.__appBooted = true;
         let saveOk = false;
         try {
           normalizeInspectionState();
-          const data = { folders: state.folders, records: state.records, lastFolderId: state.lastFolderId };
+          const data = { folders: state.folders, records: state.records, lastFolderId: state.lastFolderId, updatedAt: Date.now() };
           localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
           saveOk = true;
           // Dual-write to IndexedDB (async, non-blocking)
@@ -3692,25 +3692,49 @@ window.__appBooted = true;
       async function migrateInspectionToIdb() {
         if (!window.__inspectionDB) return;
         try {
+          let localUpdatedAt = 0;
+          try {
+            const rawLocal = localStorage.getItem(STORAGE_KEY);
+            if (rawLocal) localUpdatedAt = Number(JSON.parse(rawLocal)?.updatedAt || 0);
+          } catch {}
+          const localHasData = (state.folders.length > 0 || state.records.length > 0);
           const idbData = await window.__inspectionDB.loadInspectionRecords(STORAGE_KEY, LEGACY_STORAGE_KEYS);
           if (idbData && Array.isArray(idbData.folders) && Array.isArray(idbData.records)) {
-            // IDB has data — check if it's newer or different
+            const idbUpdatedAt = Number(idbData.updatedAt || 0);
             const currentJson = JSON.stringify({ folders: state.folders, records: state.records, lastFolderId: state.lastFolderId });
-            const idbJson = JSON.stringify(idbData);
+            const idbJson = JSON.stringify({ folders: idbData.folders, records: idbData.records, lastFolderId: idbData.lastFolderId || null });
             if (currentJson !== idbJson) {
-              // IDB data is different — use it (IDB is more persistent)
-              state.folders = idbData.folders || [];
-              state.records = idbData.records || [];
-              state.lastFolderId = idbData.lastFolderId || null;
-              state.folders.forEach(f => { if (typeof f.parentId === "undefined") f.parentId = null; });
-              normalizeInspectionState();
-              saveToLocalStorage(); // sync back to localStorage
-              renderFolders(); renderDefectStats(); renderDefectGroups(); updateRecordMarkers();
+              if (!localHasData || idbUpdatedAt > localUpdatedAt) {
+                // IDB 確實較新或本機無資料才覆蓋 localStorage
+                state.folders = idbData.folders || [];
+                state.records = idbData.records || [];
+                state.lastFolderId = idbData.lastFolderId || null;
+                state.folders.forEach(f => { if (typeof f.parentId === "undefined") f.parentId = null; });
+                normalizeInspectionState();
+                const mergedData = { folders: state.folders, records: state.records, lastFolderId: state.lastFolderId, updatedAt: idbUpdatedAt || Date.now() };
+                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(mergedData)); } catch {}
+                if (window.__inspectionDB) window.__inspectionDB.saveInspectionRecords(STORAGE_KEY, mergedData).catch(() => {});
+                renderFolders(); renderDefectStats(); renderDefectGroups(); updateRecordMarkers();
+                if (window.__renderer) window.__renderer.redraw();
+                const folderSelect = document.getElementById("sidebar-folder");
+                if (folderSelect) {
+                  const currentVal = folderSelect.value;
+                  const folderExists = state.folders.some(f => f.id === currentVal);
+                  folderSelect.innerHTML = getFolderOptionsHtml(folderExists ? currentVal : state.lastFolderId);
+                }
+              } else {
+                // localStorage 較新：反向同步回 IndexedDB，避免舊 IDB 覆蓋新紀錄
+                await window.__inspectionDB.saveInspectionRecords(STORAGE_KEY, {
+                  folders: state.folders, records: state.records, lastFolderId: state.lastFolderId,
+                  updatedAt: localUpdatedAt || Date.now(),
+                });
+              }
             }
           } else if (localStorage.getItem(STORAGE_KEY)) {
             // No IDB data, but localStorage has data — migrate to IDB
             await window.__inspectionDB.saveInspectionRecords(STORAGE_KEY, {
               folders: state.folders, records: state.records, lastFolderId: state.lastFolderId,
+              updatedAt: localUpdatedAt || Date.now(),
             });
           }
         } catch (e) { console.error("IndexedDB 遷移失敗:", e); }
@@ -3780,7 +3804,7 @@ window.__appBooted = true;
         return path.join(" / ");
       }
 
-      function getFolderOptionsHtml(selectedId = null, excludeFolderId = null, includeRoot = false) {
+      function getFolderOptionsHtml(selectedId = null, excludeFolderId = null, includeRoot = false, includeCreateNew = true) {
         let html = includeRoot ? '<option value="">(最上層)</option>' : '<option value="">(請選擇資料夾)</option>';
         function buildOpts(pId, depth) {
           state.folders.filter(f => f.parentId === pId).forEach(f => {
@@ -3792,7 +3816,7 @@ window.__appBooted = true;
           });
         }
         buildOpts(null, 0);
-        html += '<option value="__CREATE_NEW__">＋ 新增資料夾</option>';
+        if (includeCreateNew) html += '<option value="__CREATE_NEW__">＋ 新增資料夾</option>';
         return html;
       }
       document.addEventListener("change", (e) => {
@@ -4308,8 +4332,9 @@ window.__appBooted = true;
 
       document.getElementById("batchMoveBtn").addEventListener("click", () => {
         GlobalModal.select("🚚 批次移動至...", "請選擇要將勾選項搬移到哪個資料夾：",
-          getFolderOptionsHtml(null, null, true),
+          getFolderOptionsHtml(null, null, true, false),
           (targetId) => {
+            if (targetId === "__CREATE_NEW__") return;
             const safeTarget = targetId === "" ? null : targetId;
 
             const recordsInMovingFolders = new Set();
@@ -5402,6 +5427,8 @@ window.__appBooted = true;
               presetFilter: resume.presetFilter || null,
               recordUids: Array.isArray(resume.recordUids) ? resume.recordUids : null,
               scopeLabel: resume.scopeLabel || "",
+              markDispatched: Boolean(resume.markDispatched),
+              dispatchBatchName: resume.dispatchBatchName || "",
             });
           } else if (resume.type === "batch_share_result_upload") {
             if (window.__resumeBatchShareResultUpload) {
@@ -6949,9 +6976,11 @@ window.__appBooted = true;
             ? options.recordUids.map(String)
             : null;
           const scopeLabel = String(options?.scopeLabel || "").trim();
+          const markDispatched = Boolean(options?.markDispatched);
+          const dispatchBatchName = String(options?.dispatchBatchName || "").trim();
           if (button) { button.disabled = true; button.textContent = "☁️ 登入 Google 中…"; }
 
-          window.__v2DriveResume = { type: "bookmark_share", subType: type, shareTitle, resetInspected, presetFilter, recordUids, scopeLabel };
+          window.__v2DriveResume = { type: "bookmark_share", subType: type, shareTitle, resetInspected, presetFilter, recordUids, scopeLabel, markDispatched, dispatchBatchName };
 
           let bookmarks = [];
           if (type === "batch") {
@@ -7041,6 +7070,9 @@ window.__appBooted = true;
             }
 
             bookmarkDriveProgressUpdate(type, 90, "產生防斷字短網址…");
+            if (markDispatched && recordUids && recordUids.length && typeof window.__markBatchDispatchedByUids === "function") {
+              window.__markBatchDispatchedByUids(recordUids, dispatchBatchName);
+            }
             const targetUrl = `${location.origin}${location.pathname}#drive=${fileId}`;
             if (window.__showBatchShareModal) {
               await window.__showBatchShareModal(targetUrl, bookmarks.length, fileName, shareTitle);
@@ -7680,7 +7712,7 @@ window.__appBooted = true;
 
           if (!folderId) {
             if (state.folders.length > 0) {
-              const optionsHtml = `<option value="CREATE_NEW">➕ 建立新資料夾...</option>` + getFolderOptionsHtml().replace('<option value="">(請選擇資料夾)</option>', '');
+              const optionsHtml = `<option value="CREATE_NEW">➕ 建立新資料夾...</option>` + getFolderOptionsHtml(null, null, false, false).replace('<option value="">(請選擇資料夾)</option>', '');
 
               GlobalModal.select("📂 選擇或建立資料夾", "尚未選擇儲存位置，請選擇現有資料夾或建立新的：", optionsHtml, (selectedValue) => {
                 if (selectedValue === "CREATE_NEW") {
@@ -7699,7 +7731,7 @@ window.__appBooted = true;
                       }
                     });
                   }, 150);
-                } else if (selectedValue) {
+                } else if (selectedValue && selectedValue !== "__CREATE_NEW__") {
                   const folderSelect = document.getElementById("sidebar-folder");
                   folderSelect.value = selectedValue;
                   document.getElementById("sidebarSaveBtn").click();
@@ -7776,6 +7808,8 @@ window.__appBooted = true;
             });
 
             saveToLocalStorage();
+            const editIdEl = document.getElementById("editRecordId");
+            if (editIdEl) editIdEl.value = finalRecordId;
             try { localStorage.setItem(LAST_SAVE_DATE_KEY, getTodayLocalStr()); } catch {}
             await clearEditDraft();
             refreshStorageStatus();
