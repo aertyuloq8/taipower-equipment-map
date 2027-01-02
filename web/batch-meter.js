@@ -2540,6 +2540,7 @@
     controls.toggleBgLabelsBtn = document.getElementById("batchToggleBgLabelsBtn");
     controls.toggleLabelsBtn = document.getElementById("batchToggleLabelsBtn");
     controls.filterBtn = document.getElementById("batchFilterBtn");
+    controls.mapSelectBtn = document.getElementById("batchMapSelectBtn");
     controls.filterBadge = document.getElementById("batchFilterBadge");
     controls.filterActiveBar = document.getElementById("batchFilterActiveBar");
     controls.filterVisibleCount = document.getElementById("batchFilterVisibleCount");
@@ -3209,6 +3210,218 @@
     updateBatchViewportCulling();
   }
 
+  let _dispatchListModalEl = null;
+
+  function getDispatchSelectedRecords() {
+    return (state.records || []).filter(r => _dispatchSelectedUids.has(r.uid));
+  }
+
+  function cleanTsvCell(v) {
+    return String(v ?? "").replace(/[\t\r\n]+/g, " ").trim();
+  }
+
+  // 做法 A：純原始匯入欄位 TSV（供直接 Ctrl+V 貼到 Excel，不含定位型態／經緯度／導航網址）
+  function buildSelectedTsvText(records) {
+    const recs = Array.isArray(records) ? records : [];
+    const skipExtra = new Set([
+      "序號", "編號", "電號", "用電地址", "地址", "addr", "address",
+      "土木設備", "土木設備(桿名)", "桿名", "設備", "pole",
+      "圖號座標", "圖號", "code", "定位型態",
+      "電表表號", "電表號碼", "表號", "檢定期限", "檢驗期別"
+    ]);
+    const extraKeys = [];
+    const seenExtra = new Set();
+    let hasMeterNo = false;
+    let hasInspectTerm = false;
+
+    recs.forEach(r => {
+      if (r.meterNo) hasMeterNo = true;
+      if (r.inspectTerm || r.extra?.["檢定期限"]) hasInspectTerm = true;
+      if (r.extra && typeof r.extra === "object") {
+        Object.keys(r.extra).forEach(rawK => {
+          const k = String(rawK || "").trim();
+          if (!k || seenExtra.has(k) || skipExtra.has(k) || skipExtra.has(k.toLowerCase())) return;
+          seenExtra.add(k);
+          extraKeys.push(k);
+        });
+      }
+    });
+
+    const headers = ["序號", "電號", ...extraKeys];
+    if (hasMeterNo) headers.push("電表表號");
+    if (hasInspectTerm) headers.push("檢定期限");
+    headers.push("用電地址", "土木設備", "圖號座標");
+
+    const lines = [headers.map(cleanTsvCell).join("\t")];
+    recs.forEach(r => {
+      const cols = [r.seqNo ?? "", r.custNo || ""];
+      extraKeys.forEach(k => cols.push(r.extra?.[k] ?? ""));
+      if (hasMeterNo) cols.push(r.meterNo || "");
+      if (hasInspectTerm) cols.push(r.inspectTerm || r.extra?.["檢定期限"] || "");
+      cols.push(r.addr || "", r.pole || "", r.code || "");
+      lines.push(cols.map(cleanTsvCell).join("\t"));
+    });
+    return lines.join("\r\n");
+  }
+
+  function closeDispatchSelectedListModal() {
+    if (_dispatchListModalEl) {
+      _dispatchListModalEl.hidden = true;
+    }
+  }
+
+  function ensureDispatchListModalEl() {
+    if (_dispatchListModalEl && document.body.contains(_dispatchListModalEl)) return _dispatchListModalEl;
+    const wrap = document.createElement("div");
+    wrap.id = "batchDispatchListModal";
+    wrap.className = "bm-dispatch-modal-backdrop";
+    wrap.hidden = true;
+    wrap.innerHTML = `
+      <div class="bm-dispatch-modal" role="dialog" aria-modal="true" aria-labelledby="bmDispatchListTitle">
+        <header class="bm-dispatch-modal-head">
+          <strong id="bmDispatchListTitle" class="bm-dispatch-modal-title">📋 已圈選電表清單（<span id="bmDispatchModalCount">0</span> 筆）</strong>
+          <button type="button" id="bmDispatchModalCloseBtn" class="bm-dispatch-modal-close" aria-label="關閉清單視窗" title="關閉（保留地圖圈選）">×</button>
+        </header>
+        <div class="bm-dispatch-modal-actions">
+          <button type="button" id="bmDispatchCopyTsvBtn" class="bm-dispatch-act-btn is-copy">📋 複製貼 Excel</button>
+          <button type="button" id="bmDispatchExportXlsxBtn" class="bm-dispatch-act-btn is-xlsx">📥 匯出 Excel (.xlsx)</button>
+          <button type="button" id="bmDispatchToShareBtn" class="bm-dispatch-act-btn is-share">🔗 分批分享連結</button>
+        </div>
+        <p class="bm-dispatch-modal-hint">複製格式保留原始匯入欄位與原序號，可直接到 Excel 按 <strong>Ctrl+V</strong> 貼上；點右側 <strong>✕</strong> 可單筆剔除。</p>
+        <div id="bmDispatchListTableWrap" class="bm-dispatch-table-wrap"></div>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+
+    wrap.addEventListener("click", (e) => {
+      if (e.target === wrap) closeDispatchSelectedListModal();
+    });
+    wrap.querySelector("#bmDispatchModalCloseBtn")?.addEventListener("click", closeDispatchSelectedListModal);
+
+    wrap.querySelector("#bmDispatchCopyTsvBtn")?.addEventListener("click", async () => {
+      const recs = getDispatchSelectedRecords();
+      if (!recs.length) return;
+      const tsv = buildSelectedTsvText(recs);
+      let ok = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(tsv);
+          ok = true;
+        }
+      } catch {}
+      if (!ok) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = tsv;
+          ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;";
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand("copy");
+          ta.remove();
+        } catch {}
+      }
+      const btn = wrap.querySelector("#bmDispatchCopyTsvBtn");
+      if (ok) {
+        if (btn) {
+          const orig = "📋 複製貼 Excel";
+          btn.textContent = `✓ 已複製 ${recs.length} 筆！可直接 Ctrl+V`;
+          btn.classList.add("is-copied");
+          setTimeout(() => { btn.textContent = orig; btn.classList.remove("is-copied"); }, 2400);
+        }
+        showToast(`📋 已複製 ${recs.length} 筆（原欄位 TSV），請至 Excel 按 Ctrl+V 貼上！`);
+      } else {
+        showToast("複製失敗，請改用「匯出 Excel」下載檔案", "error");
+      }
+    });
+
+    wrap.querySelector("#bmDispatchExportXlsxBtn")?.addEventListener("click", () => {
+      const recs = getDispatchSelectedRecords();
+      if (!recs.length) return;
+      exportToExcel(recs, { filenamePrefix: "圈選電表清單" });
+    });
+
+    wrap.querySelector("#bmDispatchToShareBtn")?.addEventListener("click", () => {
+      const recs = getDispatchSelectedRecords();
+      if (!recs.length) return;
+      const picked = new Set(recs.map(r => r.uid));
+      closeDispatchSelectedListModal();
+      exitBatchDispatchSelectMode({ clearSelection: true });
+      handleShareLinkClick({ preselectedUids: picked });
+    });
+
+    wrap.querySelector("#bmDispatchListTableWrap")?.addEventListener("click", (e) => {
+      const delBtn = e.target.closest("[data-dispatch-remove-uid]");
+      if (!delBtn) return;
+      const uid = delBtn.dataset.dispatchRemoveUid;
+      if (!uid) return;
+      _dispatchSelectedUids.delete(uid);
+      syncDispatchBarUI();
+      updateBatchViewportCulling();
+      if (_dispatchSelectedUids.size === 0) {
+        closeDispatchSelectedListModal();
+        showToast("已清空所有圈選電表");
+      } else {
+        renderDispatchSelectedListModal();
+      }
+    });
+
+    _dispatchListModalEl = wrap;
+    return wrap;
+  }
+
+  function renderDispatchSelectedListModal() {
+    const modal = ensureDispatchListModalEl();
+    const recs = getDispatchSelectedRecords();
+    const cntEl = modal.querySelector("#bmDispatchModalCount");
+    const tableWrap = modal.querySelector("#bmDispatchListTableWrap");
+    if (cntEl) cntEl.textContent = String(recs.length);
+    if (!tableWrap) return;
+
+    const showTerm = recs.some(r => Boolean(r.inspectTerm || r.extra?.["檢定期限"]));
+    const showType = recs.some(r => Boolean(r.extra?.["型式"]));
+    const rowsHtml = recs.map(r => `
+      <tr>
+        <td class="col-seq">#${r.seqNo ?? ""}</td>
+        <td class="col-cust">${escapeHtml(formatCustNo(r.custNo) || r.custNo || "")}</td>
+        ${showType ? `<td class="col-mini">${escapeHtml(r.extra?.["型式"] || "")}</td>` : ""}
+        ${showTerm ? `<td class="col-mini">${escapeHtml(r.inspectTerm || r.extra?.["檢定期限"] || "")}</td>` : ""}
+        <td class="col-addr">${escapeHtml(r.addr || "")}</td>
+        <td class="col-pole">${escapeHtml(r.pole || "")}</td>
+        <td class="col-code">${escapeHtml(r.code || "")}</td>
+        <td class="col-del"><button type="button" class="bm-dispatch-row-del" data-dispatch-remove-uid="${escapeHtml(r.uid)}" title="從圈選清單剔除此筆" aria-label="剔除 #${r.seqNo ?? ""}">✕</button></td>
+      </tr>
+    `).join("");
+
+    tableWrap.innerHTML = `
+      <table class="bm-dispatch-table">
+        <thead>
+          <tr>
+            <th>序號</th>
+            <th>電號</th>
+            ${showType ? "<th>型式</th>" : ""}
+            ${showTerm ? "<th>檢定期限</th>" : ""}
+            <th>用電地址</th>
+            <th>土木設備</th>
+            <th>圖號座標</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+  }
+
+  function openDispatchSelectedListModal() {
+    const recs = getDispatchSelectedRecords();
+    if (!recs.length) {
+      showToast("尚未圈選任何電表，請先拉框或點選圖標", "dup");
+      return;
+    }
+    const modal = ensureDispatchListModalEl();
+    renderDispatchSelectedListModal();
+    modal.hidden = false;
+  }
+
   function ensureDispatchBarEl() {
     if (_dispatchBarEl && document.body.contains(_dispatchBarEl)) return _dispatchBarEl;
     const el = document.createElement("div");
@@ -3217,15 +3430,16 @@
     el.hidden = true;
     el.innerHTML = `
       <div class="v2-batch-dispatch-info">
-        🟩 框選派工｜已選 <strong id="bmDispatchCount">0</strong> 只
+        🟩 地圖圈選｜已選 <strong id="bmDispatchCount">0</strong> 只
         <span class="v2-batch-dispatch-sub" id="bmDispatchHint">拖曳拉框累加，點圖標微調</span>
       </div>
       <div class="v2-batch-dispatch-btns">
         <button type="button" class="v2-batch-dispatch-btn is-mode-active" id="bmDispatchBoxBtn" title="拖曳繪製矩形累加選取">▭ 拉框</button>
         <button type="button" class="v2-batch-dispatch-btn" id="bmDispatchPanBtn" title="自由拖曳移動地圖">✋ 移動</button>
         <button type="button" class="v2-batch-dispatch-btn" id="bmDispatchClearBtn" disabled title="清空目前已選取的電表">🧹 清選</button>
-        <button type="button" class="v2-batch-dispatch-btn is-primary" id="bmDispatchShareBtn" disabled title="以目前選取的電表開啟分享視窗">🔗 分享已選 (0)</button>
-        <button type="button" class="v2-batch-dispatch-btn" id="bmDispatchExitBtn" title="結束框選派工模式">✕ 結束</button>
+        <button type="button" class="v2-batch-dispatch-btn is-primary" id="bmDispatchListBtn" disabled title="檢視已圈選明細、複製貼 Excel、匯出 .xlsx 或分享">📋 清單/匯出 (0)</button>
+        <button type="button" class="v2-batch-dispatch-btn bm-dispatch-quick-share" id="bmDispatchShareBtn" disabled title="直接以目前選取的電表開啟分享視窗">🔗 分享</button>
+        <button type="button" class="v2-batch-dispatch-btn" id="bmDispatchExitBtn" title="結束地圖圈選模式">✕ 結束</button>
       </div>
     `;
     document.body.appendChild(el);
@@ -3244,6 +3458,10 @@
       syncDispatchBarUI();
       updateBatchViewportCulling();
       showToast("已清空框選電表");
+    });
+    el.querySelector("#bmDispatchListBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openDispatchSelectedListModal();
     });
     el.querySelector("#bmDispatchShareBtn")?.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -3267,15 +3485,19 @@
     const count = _dispatchSelectedUids.size;
     const countEl = bar.querySelector("#bmDispatchCount");
     const clearBtn = bar.querySelector("#bmDispatchClearBtn");
+    const listBtn = bar.querySelector("#bmDispatchListBtn");
     const shareBtn = bar.querySelector("#bmDispatchShareBtn");
     const boxBtn = bar.querySelector("#bmDispatchBoxBtn");
     const panBtn = bar.querySelector("#bmDispatchPanBtn");
     const hintEl = bar.querySelector("#bmDispatchHint");
     if (countEl) countEl.textContent = String(count);
     if (clearBtn) clearBtn.disabled = count === 0;
+    if (listBtn) {
+      listBtn.disabled = count === 0;
+      listBtn.textContent = `📋 清單/匯出 (${count})`;
+    }
     if (shareBtn) {
       shareBtn.disabled = count === 0;
-      shareBtn.textContent = `🔗 分享已選 (${count})`;
     }
     if (boxBtn) boxBtn.classList.toggle("is-mode-active", _dispatchDrawMode === "box");
     if (panBtn) panBtn.classList.toggle("is-mode-active", _dispatchDrawMode === "pan");
@@ -3392,7 +3614,12 @@
     window.addEventListener("pointercancel", () => removeDispatchBoxRect());
 
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && _dispatchSelectActive) {
+      if (e.key !== "Escape") return;
+      if (_dispatchListModalEl && !_dispatchListModalEl.hidden) {
+        closeDispatchSelectedListModal();
+        return;
+      }
+      if (_dispatchSelectActive) {
         exitBatchDispatchSelectMode({ clearSelection: true });
       }
     });
@@ -3419,6 +3646,7 @@
   }
 
   function exitBatchDispatchSelectMode({ clearSelection = true } = {}) {
+    closeDispatchSelectedListModal();
     if (!_dispatchSelectActive && !_dispatchBoxRectLayer && (!_dispatchBarEl || _dispatchBarEl.hidden)) {
       if (clearSelection) _dispatchSelectedUids.clear();
       return;
@@ -9640,12 +9868,15 @@
 </html>`;
   }
 
-  async function exportToExcel() {
+  async function exportToExcel(recordsOverride = null, options = {}) {
     if (state.isReadOnlyShare) {
       showToast("現場巡查模式禁止匯出資料！", "dup");
       return;
     }
-    if (!state.records.length) {
+    const targetRecords = (Array.isArray(recordsOverride) && recordsOverride.length > 0)
+      ? recordsOverride
+      : state.records;
+    if (!targetRecords.length) {
       showToast("沒有標記結果可匯出！", "dup");
       return;
     }
@@ -9655,7 +9886,7 @@
 
       // 收集所有在 extra 中的自訂欄位（如型式、契約、相別、以及使用者匯入之其他欄位）
       const allExtraKeys = new Set();
-      state.records.forEach(r => {
+      targetRecords.forEach(r => {
         if (r.extra && typeof r.extra === "object") {
           Object.keys(r.extra).forEach(k => {
             const cleanK = String(k || "").trim();
@@ -9674,7 +9905,7 @@
       ];
       const exportRows = [headerRow];
 
-      state.records.forEach((r) => {
+      targetRecords.forEach((r) => {
         const row = [
           r.seqNo,
           r.custNo || "",
@@ -9702,8 +9933,10 @@
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "批次電表標記");
       const dateStr = new Date().toISOString().slice(0, 10);
-      XLSX.writeFile(wb, `電表標記清單_${dateStr}.xlsx`);
-      showToast("📥 Excel 檔案已順利下載！");
+      const prefix = String(options?.filenamePrefix || "").trim();
+      const fileName = prefix ? `${prefix}_${targetRecords.length}筆_${dateStr}.xlsx` : `電表標記清單_${dateStr}.xlsx`;
+      XLSX.writeFile(wb, fileName);
+      showToast(prefix ? `📥 已下載 ${targetRecords.length} 筆 Excel 檔案！` : "📥 Excel 檔案已順利下載！");
     } catch (e) {
       showToast("匯出失敗：" + e.message, "error");
     }
@@ -10427,6 +10660,17 @@
 
     // 條件篩選按鈕與手機抽屜控制
     controls.filterBtn?.addEventListener("click", openFilterDrawer);
+    controls.mapSelectBtn?.addEventListener("click", () => {
+      if (state.isReadOnlyShare) {
+        showToast("現場派工巡查模式無法使用圈選匯出！", "dup");
+        return;
+      }
+      if (!state.records || !state.records.length) {
+        showToast("目前沒有批次電表標記可圈選！請先進行標記。", "dup");
+        return;
+      }
+      enterBatchDispatchSelectMode();
+    });
     controls.filterCloseBtn?.addEventListener("click", closeFilterDrawer);
     controls.filterBackdrop?.addEventListener("click", closeFilterDrawer);
     controls.filterApplyBtn?.addEventListener("click", applyDrawerFilters);
@@ -11939,6 +12183,7 @@
     const restoreJsonBtn = document.getElementById("batchRestoreJsonBtn");
     if (downloadJsonBtn) downloadJsonBtn.style.display = "none";
     if (shareBtn) shareBtn.style.display = "none";
+    if (controls.mapSelectBtn) controls.mapSelectBtn.style.display = "none";
     if (driveUploadBtn) driveUploadBtn.style.display = "none";
     if (driveRestoreBtn) driveRestoreBtn.style.display = "none";
     if (driveDeleteBtn) driveDeleteBtn.style.display = "none";
@@ -12074,6 +12319,7 @@
       const restoreJsonBtn = document.getElementById("batchRestoreJsonBtn");
       if (downloadJsonBtn) downloadJsonBtn.style.display = "";
       if (shareBtn) shareBtn.style.display = "";
+      if (controls.mapSelectBtn) controls.mapSelectBtn.style.display = "";
       if (driveUploadBtn) driveUploadBtn.style.display = "";
       if (driveRestoreBtn) driveRestoreBtn.style.display = "";
       if (driveDeleteBtn) driveDeleteBtn.style.display = "";

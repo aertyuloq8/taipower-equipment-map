@@ -1764,6 +1764,9 @@
   .v2-batch-dispatch-sub {
     display: none;
   }
+  .bm-dispatch-quick-share {
+    display: none;
+  }
   .v2-batch-dispatch-btns {
     display: flex;
     flex-wrap: nowrap;
@@ -1776,6 +1779,205 @@
   }
   .v2-batch-dispatch-btn.is-primary {
     flex: 1 1 auto;
+  }
+}
+
+/* 獨立「🟩 圈選」快捷鈕樣式 */
+#v2BatchMeterPanel .v2-batch-map-select-btn {
+  background: #ecfdf5;
+  color: #065f46;
+  border-color: #6ee7b7;
+}
+@media (hover: hover) and (pointer: fine) {
+  #v2BatchMeterPanel .v2-batch-map-select-btn:hover {
+    background: #d1fae5;
+    border-color: #10b981;
+  }
+}
+
+/* 已圈選清單預覽與匯出彈窗 */
+.bm-dispatch-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: rgba(15, 23, 42, 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  backdrop-filter: blur(2px);
+}
+.bm-dispatch-modal-backdrop[hidden] {
+  display: none !important;
+}
+.bm-dispatch-modal {
+  width: min(860px, 96vw);
+  max-height: min(82vh, 720px);
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #cbd5e1;
+}
+.bm-dispatch-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  background: #f0fdf4;
+  border-bottom: 1px solid #bbf7d0;
+}
+.bm-dispatch-modal-title {
+  font-size: 15px;
+  color: #065f46;
+}
+.bm-dispatch-modal-close {
+  width: 32px;
+  height: 32px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #334155;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.bm-dispatch-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 16px 6px;
+}
+.bm-dispatch-act-btn {
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.bm-dispatch-act-btn.is-copy {
+  background: #0f766e;
+  color: #fff;
+}
+.bm-dispatch-act-btn.is-copy.is-copied {
+  background: #10b981;
+}
+.bm-dispatch-act-btn.is-xlsx {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #93c5fd;
+}
+.bm-dispatch-act-btn.is-share {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #6ee7b7;
+}
+.bm-dispatch-modal-hint {
+  margin: 0;
+  padding: 0 16px 8px;
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.4;
+}
+.bm-dispatch-table-wrap {
+  flex: 1 1 auto;
+  overflow: auto;
+  border-top: 1px solid #e2e8f0;
+  background: #fff;
+}
+.bm-dispatch-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.bm-dispatch-table thead th {
+  position: sticky;
+  top: 0;
+  background: #f8fafc;
+  color: #334155;
+  font-weight: 800;
+  text-align: left;
+  padding: 7px 8px;
+  border-bottom: 1.5px solid #cbd5e1;
+  white-space: nowrap;
+  z-index: 1;
+}
+.bm-dispatch-table tbody td {
+  padding: 6px 8px;
+  border-bottom: 1px solid #f1f5f9;
+  color: #1e293b;
+  vertical-align: middle;
+}
+.bm-dispatch-table tbody tr:hover td {
+  background: #f0fdf4;
+}
+.bm-dispatch-table .col-seq {
+  font-weight: 800;
+  color: #0f766e;
+  white-space: nowrap;
+}
+.bm-dispatch-table .col-cust,
+.bm-dispatch-table .col-code {
+  font-family: monospace;
+  white-space: nowrap;
+}
+.bm-dispatch-table .col-mini {
+  white-space: nowrap;
+  text-align: center;
+}
+.bm-dispatch-table .col-addr {
+  min-width: 150px;
+}
+.bm-dispatch-table .col-pole {
+  white-space: nowrap;
+}
+.bm-dispatch-table .col-del {
+  width: 34px;
+  text-align: center;
+}
+.bm-dispatch-row-del {
+  width: 24px;
+  height: 24px;
+  border: 1px solid #fecaca;
+  border-radius: 5px;
+  background: #fff1f2;
+  color: #be123c;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+@media (max-width: 600px) {
+  .bm-dispatch-modal-backdrop {
+    padding: 8px;
+  }
+  .bm-dispatch-modal {
+    width: 100%;
+    max-height: 88vh;
+  }
+  .bm-dispatch-modal-actions {
+    padding: 8px 10px 6px;
+    gap: 5px;
+  }
+  .bm-dispatch-act-btn {
+    flex: 1 1 auto;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  .bm-dispatch-modal-hint {
+    padding: 0 10px 6px;
   }
 }
 
@@ -3020,24 +3222,49 @@
   font-size: 9.5px;
 }
 
-@media (max-width: 390px) {
+@media (max-width: 480px) {
+  #v2BatchMeterPanel #batchToggleDoneIcon {
+    display: none;
+  }
   #v2BatchMeterPanel .v2-batch-patrol-bar {
-    padding: 4px 5px;
-    gap: 3px;
+    padding: 4px 4px;
+    gap: 2px;
   }
   #v2BatchMeterPanel .v2-batch-patrol-stats {
-    gap: 3px;
+    gap: 2px;
   }
   #v2BatchMeterPanel .v2-batch-patrol-actions {
-    gap: 3px;
+    gap: 2px;
   }
   #v2BatchMeterPanel .v2-batch-patrol-toggle-btn {
-    padding: 2px 5px;
-    font-size: 10.5px;
+    padding: 2px 4px;
+    font-size: 10px;
+    gap: 2px;
   }
   #v2BatchMeterPanel .v2-batch-patrol-pill {
     padding: 2px 4px;
     font-size: 10px;
+  }
+}
+
+@media (max-width: 390px) {
+  #v2BatchMeterPanel .v2-batch-patrol-bar {
+    padding: 4px 3px;
+    gap: 2px;
+  }
+  #v2BatchMeterPanel .v2-batch-patrol-stats {
+    gap: 2px;
+  }
+  #v2BatchMeterPanel .v2-batch-patrol-actions {
+    gap: 2px;
+  }
+  #v2BatchMeterPanel .v2-batch-patrol-toggle-btn {
+    padding: 2px 3.5px;
+    font-size: 9.8px;
+  }
+  #v2BatchMeterPanel .v2-batch-patrol-pill {
+    padding: 2px 3px;
+    font-size: 9.8px;
   }
   #v2BatchMeterPanel .batch-photo-filter-pill {
     font-size: 10.5px;
