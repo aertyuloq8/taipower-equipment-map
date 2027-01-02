@@ -3195,6 +3195,94 @@
     }
   }
 
+  // 取得同座標群組中目前可顯示／可圈選的子集合（若全部暫時隱藏則退回完整群組）
+  function getActiveClusterItems(marker) {
+    const group = marker?._batchClusterGroup;
+    if (!Array.isArray(group) || !group.length) return [];
+    const visible = group.filter(item => isRecordSelectableOnMap(item.r));
+    return visible.length > 0 ? visible : group;
+  }
+
+  // 動態同步同座標群組紅角標 (+N)、主序號與地圖標籤，確保圖面數字與篩選／已跑隱藏／可圈選筆數完全一致
+  function applyBatchMarkerClusterBadge(marker, force = false) {
+    if (!marker) return;
+    const activeItems = getActiveClusterItems(marker);
+    if (!activeItems.length) return;
+    const activeList = activeItems.map(item => item.r);
+    const primaryRec = activeList[0];
+    const badgeKey = activeList.map(r => r.seqNo).join(",");
+
+    if (marker._batchLabelAppliedKey !== badgeKey) {
+      const dominantDistrict = typeof state._dominantDistrict === "string"
+        ? state._dominantDistrict
+        : getBatchDominantDistrict(state.records);
+      const labelHtml = buildBatchMarkerLabelHtml(activeItems, dominantDistrict);
+      marker._batchLabelHtml = labelHtml;
+      marker._batchLabelAppliedKey = badgeKey;
+      if (marker.getTooltip?.()) {
+        marker.setTooltipContent(labelHtml);
+      }
+    }
+
+    if (!force && marker._batchBadgeAppliedKey === badgeKey) return;
+    const pin = marker.getElement()?.querySelector(".batch-marker-pin");
+    if (!pin) return;
+    const mainEl = pin.querySelector(".batch-marker-pin-main");
+    if (mainEl && primaryRec) mainEl.textContent = String(primaryRec.seqNo);
+    if (activeList.length > 1) {
+      let badgeEl = pin.querySelector(".batch-marker-pin-badge");
+      if (!badgeEl) {
+        badgeEl = document.createElement("span");
+        badgeEl.className = "batch-marker-pin-badge";
+        pin.appendChild(badgeEl);
+      }
+      badgeEl.textContent = `+${activeList.length - 1}`;
+      pin.classList.add("is-cluster");
+      const hasDoorplate = activeList.some(r => r.locType === "doorplate");
+      const clusterTypeName = hasDoorplate ? "同門牌/住址" : "共用變壓器/桿位";
+      pin.title = `⚡ ${clusterTypeName}: 共 ${activeList.length} 只電表 (#${activeList.map(r => r.seqNo).join(",")})`;
+    } else {
+      pin.querySelector(".batch-marker-pin-badge")?.remove();
+      pin.classList.remove("is-cluster");
+      if (primaryRec) {
+        pin.title = `#${primaryRec.seqNo} ${primaryRec.addr || primaryRec.code || ""}`;
+      }
+    }
+    marker._batchBadgeAppliedKey = badgeKey;
+  }
+
+  function getDispatchFilterPillInfo() {
+    const condActive = hasActiveConditionFilter();
+    const isHighlight = condActive && state.filterDisplayMode === "highlight";
+    const extras = [];
+    const pfPatrol = state.patrolStatusFilter || "all";
+    if (pfPatrol === "done") extras.push("僅已跑");
+    else if (pfPatrol === "pending") extras.push("僅待跑");
+    const pfPhoto = state.photoStatusFilter || "all";
+    if (pfPhoto === "no_photo") extras.push("未拍");
+    else if (pfPhoto === "has_photo") extras.push("有照");
+    else if (pfPhoto === "today_photo") extras.push("今日照");
+    else if (pfPhoto === "not_found") extras.push("找不到");
+
+    if (!condActive && !extras.length) return null;
+
+    let text = "";
+    let title = "";
+    if (isHighlight) {
+      text = extras.length ? `✨ 高亮篩選·${extras.join("·")}` : "✨ 高亮篩選";
+      title = "目前為條件篩選高亮模式（畫面上所有點位皆可圈選）";
+    } else if (condActive) {
+      const total = (state.records || []).length;
+      const matched = (state.records || []).filter(r => !r.filteredOut).length;
+      text = extras.length ? `🌪️ 篩選中·${extras.join("·")}` : "🌪️ 篩選中";
+      title = `目前啟用條件篩選「僅顯示符合」（${matched}/${total} 筆），圈選只會計入符合條件的電表`;
+    } else {
+      text = `🌪️ 篩選：${extras.join("·")}`;
+      title = `目前啟用清單狀態篩選（${extras.join("、")}），圈選只會計入目前顯示的電表`;
+    }
+    return { text, title, isHighlight };
+  }
+
   function toggleDispatchMarkerGroup(marker) {
     if (!_dispatchSelectActive || !marker) return;
     const group = marker._batchClusterGroup || [];
@@ -3430,7 +3518,8 @@
     el.hidden = true;
     el.innerHTML = `
       <div class="v2-batch-dispatch-info">
-        🟩 地圖圈選｜已選 <strong id="bmDispatchCount">0</strong> 只
+        <span>🟩 地圖圈選｜已選 <strong id="bmDispatchCount">0</strong> 只</span>
+        <span id="bmDispatchFilterPill" class="v2-batch-dispatch-filter-pill" hidden></span>
         <span class="v2-batch-dispatch-sub" id="bmDispatchHint">拖曳拉框累加，點圖標微調</span>
       </div>
       <div class="v2-batch-dispatch-btns">
@@ -3490,7 +3579,19 @@
     const boxBtn = bar.querySelector("#bmDispatchBoxBtn");
     const panBtn = bar.querySelector("#bmDispatchPanBtn");
     const hintEl = bar.querySelector("#bmDispatchHint");
+    const filterPillEl = bar.querySelector("#bmDispatchFilterPill");
     if (countEl) countEl.textContent = String(count);
+    if (filterPillEl) {
+      const pillInfo = getDispatchFilterPillInfo();
+      if (pillInfo) {
+        filterPillEl.hidden = false;
+        filterPillEl.textContent = pillInfo.text;
+        filterPillEl.title = pillInfo.title;
+        filterPillEl.classList.toggle("is-highlight", Boolean(pillInfo.isHighlight));
+      } else {
+        filterPillEl.hidden = true;
+      }
+    }
     if (clearBtn) clearBtn.disabled = count === 0;
     if (listBtn) {
       listBtn.disabled = count === 0;
@@ -3568,10 +3669,10 @@
       const bounds = L.latLngBounds(_dispatchDragOrigin.latLng, curLatLng);
       if (!_dispatchBoxRectLayer) {
         _dispatchBoxRectLayer = L.rectangle(bounds, {
-          color: "#059669",
+          color: "#c026d3",
           weight: 2,
           dashArray: "6,4",
-          fillColor: "#10b981",
+          fillColor: "#d946ef",
           fillOpacity: 0.16,
           interactive: false
         }).addTo(m);
@@ -3736,6 +3837,7 @@
         state.layerGroup.addLayer(marker);
         justAdded = true;
       }
+      applyBatchMarkerClusterBadge(marker, justAdded);
       syncBatchMarkerTooltip(marker);
       // 更新巡檢已跑外觀樣式 (Pin 與 Tooltip 同步呈現半透明已跑樣式；僅狀態變化或新掛載時寫入)
       applyBatchMarkerDoneClass(marker, isClusterAllDone, justAdded);
@@ -4101,6 +4203,9 @@
     updateFilterStatusUI(filterMatchesCount);
     updatePhotoFilterUI();
     applyBatchCardVisibility();
+    if (_dispatchSelectActive) {
+      syncDispatchBarUI();
+    }
   }
 
   // 更新篩選按鈕、狀態提示條與統計徽章 UI
@@ -5992,11 +6097,14 @@
     if (!record || !record.marker) return;
     try {
       const group = record.marker._batchClusterGroup || [{ r: record }];
+      const activeItems = getActiveClusterItems(record.marker);
+      const targetItems = activeItems.length ? activeItems : group;
       const dominantDistrict = typeof state._dominantDistrict === "string"
         ? state._dominantDistrict
         : getBatchDominantDistrict(state.records);
-      const labelHtml = buildBatchMarkerLabelHtml(group, dominantDistrict);
+      const labelHtml = buildBatchMarkerLabelHtml(targetItems, dominantDistrict);
       record.marker._batchLabelHtml = labelHtml;
+      record.marker._batchLabelAppliedKey = targetItems.map(item => item.r.seqNo).join(",");
       if (record.marker.getTooltip()) {
         record.marker.setTooltipContent(labelHtml);
         const isClusterAllDone = group.every(item => item.r.inspected);
@@ -11203,6 +11311,7 @@
       }
     }
     applyBatchMarkerDoneClass(record.marker, isClusterAllDone, true, hasNotFound);
+    applyBatchMarkerClusterBadge(record.marker, true);
   }
 
   // 標記已跑切換 (O(1) 局部即時更新)
@@ -11241,13 +11350,7 @@
         if (typeof marker.setPopupContent === "function") {
           marker.setPopupContent(buildBatchMarkerPopupHtml(group));
         }
-        const pin = marker.getElement()?.querySelector(".batch-marker-pin-main");
-        if (pin) pin.textContent = primaryRec.seqNo;
-        const badge = marker.getElement()?.querySelector(".batch-marker-pin-badge");
-        if (badge) {
-          if (group.length > 1) badge.textContent = `+${group.length - 1}`;
-          else badge.remove();
-        }
+        applyBatchMarkerClusterBadge(marker, true);
         updateRecordMarkerLabel(primaryRec);
         applyBatchMarkerDoneClass(marker, group.every(g => g.r.inspected), true, group.some(g => g.r.notFound));
       } else {

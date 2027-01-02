@@ -1578,16 +1578,39 @@
 }
 .batch-marker-pin.is-dispatch-selected {
   transform: scale(1.24);
-  border: 2.5px solid #34d399 !important;
-  box-shadow: 0 0 0 3px #059669, 0 0 0 6px rgba(16, 185, 129, 0.35), 0 4px 12px rgba(0, 0, 0, 0.45) !important;
+  border: 2.5px solid #ffffff !important;
+  box-shadow: 0 0 0 3px #c026d3, 0 0 0 6px rgba(217, 70, 239, 0.38), 0 4px 12px rgba(0, 0, 0, 0.5) !important;
+  opacity: 1 !important;
+  filter: none !important;
+  animation: none !important;
+}
+.batch-marker-pin.is-dispatch-selected::after {
+  content: "✓";
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #c026d3;
+  color: #ffffff;
+  border: 1.5px solid #ffffff;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
 }
 .leaflet-tooltip.batch-meter-map-tooltip.is-dispatch-selected {
   opacity: 1 !important;
   z-index: 1100 !important;
 }
 .leaflet-tooltip.batch-meter-map-tooltip.is-dispatch-selected .batch-map-label {
-  border: 2px solid #059669 !important;
-  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35), 0 3px 10px rgba(0, 0, 0, 0.28) !important;
+  border: 2px solid #c026d3 !important;
+  box-shadow: 0 0 0 2px rgba(217, 70, 239, 0.35), 0 3px 10px rgba(0, 0, 0, 0.28) !important;
   font-weight: 800;
 }
 
@@ -1612,10 +1635,35 @@
   display: none !important;
 }
 .v2-batch-dispatch-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
   font-size: 12.5px;
   font-weight: 700;
   color: #065f46;
   white-space: nowrap;
+}
+.v2-batch-dispatch-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #f59e0b;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.v2-batch-dispatch-filter-pill[hidden] {
+  display: none !important;
+}
+.v2-batch-dispatch-filter-pill.is-highlight {
+  background: #ede9fe;
+  color: #6d28d9;
+  border-color: #a78bfa;
 }
 .v2-batch-dispatch-info strong {
   color: #047857;
@@ -1760,6 +1808,15 @@
     align-items: stretch;
     gap: 6px;
     padding: 8px 10px;
+  }
+  .v2-batch-dispatch-info {
+    font-size: 12px;
+    gap: 4px;
+    overflow: hidden;
+  }
+  .v2-batch-dispatch-filter-pill {
+    font-size: 10.5px;
+    padding: 1px 6px;
   }
   .v2-batch-dispatch-sub {
     display: none;
